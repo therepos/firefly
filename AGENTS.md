@@ -3,6 +3,12 @@
 For people and coding agents. The README covers using and deploying it; this file covers how it is
 built and the rules it follows.
 
+## Naming
+
+Tools are named `<function>-<doc type>`: `import-bankstatement` today, more `import-<doc type>` tools
+later. The folder, compose service and command use that name; the container and image add a
+`firefly-` prefix (`firefly-import-bankstatement`); the Python package uses underscores.
+
 ## Rules
 
 1. **Reinstallable from scratch.** Everything except data and secrets is in this repo. Data lives
@@ -19,16 +25,16 @@ built and the rules it follows.
 
 | Path | What |
 |---|---|
-| `docker-compose.yml` | The whole stack: Firefly, MariaDB, cron, statement import |
+| `docker-compose.yml` | The whole stack: Firefly, MariaDB, cron, `import-bankstatement` |
 | `.env.example` | Every setting, with hints |
-| `statements/Dockerfile` | Statement import image; the build runs the tests |
-| `statements/config.json` | Built-in accounts, transfer rules, categories, keyword rules |
-| `statements/firefly_statements/importer.py` | One run: find new files, read, check, classify, add |
-| `statements/firefly_statements/readers/` | One module per bank statement format |
-| `statements/firefly_statements/classify.py` | Learned from Firefly → merchant list → keywords → AI |
-| `statements/firefly_statements/transfers.py` | Card payments and wallet top-ups as transfers |
-| `statements/firefly_statements/service.py` | The container loop and Telegram messages |
-| `statements/tests/` | Tests, run in the image build and in CI |
+| `import-bankstatement/Dockerfile` | `import-bankstatement` image; the build runs the tests |
+| `import-bankstatement/config.json` | Built-in accounts, transfer rules, categories, keyword rules |
+| `import-bankstatement/import_bankstatement/importer.py` | One run: find new files, read, check, classify, add |
+| `import-bankstatement/import_bankstatement/readers/` | One module per bank statement format |
+| `import-bankstatement/import_bankstatement/classify.py` | Learned from Firefly → merchant list → keywords → AI |
+| `import-bankstatement/import_bankstatement/transfers.py` | Card payments and wallet top-ups as transfers |
+| `import-bankstatement/import_bankstatement/service.py` | The container loop and Telegram messages |
+| `import-bankstatement/tests/` | Tests, run in the image build and in CI |
 | `.github/workflows/docker.yml` | Checks the compose file, builds, tests; publishes on `main` |
 
 ## A reader

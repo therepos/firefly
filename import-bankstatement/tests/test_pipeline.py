@@ -12,10 +12,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import firefly_statements.readers as readers_pkg  # noqa: E402
-from firefly_statements import importer as imp_mod  # noqa: E402
-from firefly_statements.firefly import FireflyError  # noqa: E402
-from firefly_statements.model import Statement, Txn  # noqa: E402
+import import_bankstatement.readers as readers_pkg  # noqa: E402
+from import_bankstatement import importer as imp_mod  # noqa: E402
+from import_bankstatement.firefly import FireflyError  # noqa: E402
+from import_bankstatement.model import Statement, Txn  # noqa: E402
 
 TODAY = date(2026, 12, 13)
 
@@ -189,7 +189,7 @@ def test_all():
 
 
 def test_categories():
-    from firefly_statements.classify import Classifier, MerchantList
+    from import_bankstatement.classify import Classifier, MerchantList
 
     class NoModel:
         def guess(self, txns, *a):
@@ -228,8 +228,8 @@ def test_categories():
 
 def test_container():
     """Container pieces: AI guess off by default, only statement files picked up, service messages."""
-    from firefly_statements.importer import ai_model, candidate_files
-    from firefly_statements import service as svc_mod
+    from import_bankstatement.importer import ai_model, candidate_files
+    from import_bankstatement import service as svc_mod
     assert ai_model({}) is None
     assert ai_model({"AI_GUESS": "on"}) is None                      # no model or key: stays off
     assert ai_model({"AI_MODEL": "x", "AI_API_KEY": "k"}) is None     # not switched on

@@ -13,7 +13,7 @@ from .firefly import FireflyError
 from .importer import Importer
 from .notify import Telegram
 
-PREFIX = "Firefly statements: "
+PREFIX = "Bank statements: "
 
 
 def log(msg):

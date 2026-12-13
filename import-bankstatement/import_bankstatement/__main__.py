@@ -1,9 +1,9 @@
 """Command line (inside the container: `statements <command>`).
 
-  statements check     test the Firefly token, the AI guess (if on) and Telegram, list the readers
-  statements dry-run   show what the next run would add; touches neither Firefly nor the state file
-  statements run       import now, print the summary (no Telegram message)
-  statements serve     the container's own loop: import every INTERVAL_MINUTES, message Telegram
+  import-bankstatement check     test the Firefly token, the AI guess (if on) and Telegram, list the readers
+  import-bankstatement dry-run   show what the next run would add; touches neither Firefly nor the state file
+  import-bankstatement run       import now, print the summary (no Telegram message)
+  import-bankstatement serve     the container's own loop: import every INTERVAL_MINUTES, message Telegram
 """
 import argparse
 import json
@@ -35,7 +35,7 @@ def settings(env=os.environ):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="statements")
+    ap = argparse.ArgumentParser(prog="import-bankstatement")
     ap.add_argument("command", nargs="?", default="run", choices=["run", "dry-run", "check", "serve"])
     a = ap.parse_args(argv)
     env = dict(os.environ)

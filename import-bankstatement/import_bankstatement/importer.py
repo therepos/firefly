@@ -17,7 +17,7 @@ from .transfers import TransferRules, transfer_ends
 IGNORE_PREFIXES = ("~$", ".", "_")
 IGNORE_NAMES = {"thumbs.db", "desktop.ini"}
 IGNORE_SUFFIXES = (".part", ".crdownload", ".tmp", ".download")
-TAG = "statement-import"
+TAG = "import-bankstatement"
 REVIEW_TAG = "needs-review"
 STATEMENT_TYPES = TEXT_TYPES | PDF_TYPES | SHEET_TYPES
 

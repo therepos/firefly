@@ -1,6 +1,6 @@
-name: Build and publish the statement import image
+name: Build and publish the import-bankstatement image
 
-# Pull requests only build and test. A push to main publishes ghcr.io/therepos/firefly-statements.
+# Pull requests only build and test. A push to main publishes ghcr.io/therepos/firefly-import-bankstatement.
 
 on:
   push:
@@ -25,8 +25,8 @@ jobs:
 
       - name: Smoke test
         run: |
-          docker build -t statements:test statements   # the build runs the tests
-          docker run --rm statements:test statements check | tee check.txt
+          docker build -t import-bankstatement:test import-bankstatement   # the build runs the tests
+          docker run --rm import-bankstatement:test import-bankstatement check | tee check.txt
           grep -q "PDF support: pdftotext" check.txt
           grep -q "FIREFLY_TOKEN isn't set" check.txt
 
@@ -43,7 +43,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/firefly-statements
+          images: ghcr.io/${{ github.repository_owner }}/firefly-import-bankstatement
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
@@ -51,7 +51,7 @@ jobs:
 
       - uses: docker/build-push-action@v6
         with:
-          context: statements
+          context: import-bankstatement
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}

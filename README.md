@@ -1,7 +1,7 @@
 # firefly
 
 [Firefly III](https://www.firefly-iii.org/) for personal finance, set up from scratch, with its own
-bank statement import. Drop statements into one folder; they are read, sorted into categories and
+bank statement import, `import-bankstatement`. Drop statements into one folder; they are read, sorted into categories and
 added to Firefly, and Telegram tells you what came in.
 
 One stack, four containers:
@@ -11,7 +11,10 @@ One stack, four containers:
 | `firefly` | Firefly III itself (`fireflyiii/core`), on port 3033 |
 | `firefly-db` | MariaDB 11.8 (LTS) |
 | `firefly-cron` | Runs Firefly's daily jobs (recurring transactions, bills) at 03:00 Singapore time |
-| `firefly-statements` | The statement import (`ghcr.io/therepos/firefly-statements`, built from `statements/`) |
+| `firefly-import-bankstatement` | Imports bank statements (`ghcr.io/therepos/firefly-import-bankstatement`, built from `import-bankstatement/`) |
+
+Tools in this repo are named `<function>-<doc type>`, like `import-bankstatement`, so more
+`import-…` tools can join later.
 
 Firefly's own Data Importer is left out: it can't reach Singapore banks, and statements replace it.
 
@@ -37,10 +40,10 @@ Then:
 
 1. Open Firefly (`APP_URL`, or `http://<host>:3033`) and register the first user. That user is the owner.
 2. **Options → Profile → OAuth → Personal Access Tokens → Create new token.** Put it in
-   `FIREFLY_TOKEN` and redeploy. Until then the statement import waits and says so in its log.
+   `FIREFLY_TOKEN` and redeploy. Until then `import-bankstatement` waits and says so in its log.
 3. Optional: set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for messages.
 
-The statement image is published to ghcr when `main` changes. A new ghcr package starts private:
+The `import-bankstatement` image is published to ghcr when `main` changes. A new ghcr package starts private:
 make it public once (**Package settings → Change visibility**), or add a ghcr.io registry in Portainer.
 
 ### Where things live
@@ -49,16 +52,16 @@ make it public once (**Package settings → Change visibility**), or add a ghcr.
 |---|---|---|
 | `/mnt/sec/apps/firefly/db` | `FIREFLY_DATA` | Database |
 | `/mnt/sec/apps/firefly/upload` | `FIREFLY_DATA` | Attachments uploaded in Firefly |
-| `/mnt/sec/apps/firefly/statements` | `FIREFLY_DATA` | Import state, merchant list, optional own `config.json` |
+| `/mnt/sec/apps/firefly/import-bankstatement` | `FIREFLY_DATA` | Import state, merchant list, optional own `config.json` |
 | `/mnt/sec/media/shared/@apphub/firefly/statements` | `STATEMENTS_DIR` | Statements you drop in (mounted read-only) |
 
 Back up `FIREFLY_DATA`; everything else can be rebuilt from this repo.
 
 ### Update
 
-Watchtower updates `firefly` and `firefly-statements`. The database is pinned and updated by hand.
+Watchtower updates `firefly` and `firefly-import-bankstatement`. The database is pinned and updated by hand.
 
-## Statement import
+## import-bankstatement
 
 Every hour (`INTERVAL_MINUTES`) it looks in the statements folder:
 
@@ -70,7 +73,7 @@ Every hour (`INTERVAL_MINUTES`) it looks in the statements folder:
 - Each line gets a category: first from how you categorised that merchant before in Firefly, then the
   merchant list, then keyword rules in `config.json`, then (only if you turn it on) an AI model.
   Anything still unknown is tagged `needs-review` in Firefly.
-- Everything it adds is tagged `statement-import`. Running it twice never adds a line twice.
+- Everything it adds is tagged `import-bankstatement`. Running it twice never adds a line twice.
 - Telegram gets a short summary when something was imported or needs you, and nothing otherwise.
 
 Accounts (created in Firefly on first use): POSB Savings, OCBC Savings, POSB Credit Card, GrabPay
@@ -96,20 +99,20 @@ amount and the category names are sent.
 ### Commands
 
 ```sh
-docker exec firefly-statements statements check     # what it can see: readers, folder, Firefly, Telegram
-docker exec firefly-statements statements dry-run   # read statements and print what it would add
-docker exec firefly-statements statements run       # import now instead of waiting for the hour
+docker exec firefly-import-bankstatement import-bankstatement check     # what it can see: readers, folder, Firefly, Telegram
+docker exec firefly-import-bankstatement import-bankstatement dry-run   # read statements and print what it would add
+docker exec firefly-import-bankstatement import-bankstatement run       # import now instead of waiting for the hour
 ```
 
 ### Adding a bank
 
-Add a module to `statements/firefly_statements/readers/` with `NAME`, `ACCOUNT`, `detect()` and
+Add a module to `import-bankstatement/import_bankstatement/readers/` with `NAME`, `ACCOUNT`, `detect()` and
 `parse()`, an account in `config.json`, and a test. See [AGENTS.md](AGENTS.md).
 
 ## Develop
 
 ```sh
-cd statements
+cd import-bankstatement
 python3 -I tests/test_pipeline.py
 ```
 

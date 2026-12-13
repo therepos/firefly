@@ -5,8 +5,9 @@
 # - app         Firefly III itself, on port FIREFLY_PORT (3033 unless set).
 # - db          MariaDB. Data in FIREFLY_DATA/db.
 # - cron        Calls Firefly's daily jobs (recurring transactions, bills) at 03:00 Singapore time.
-# - statements  Reads bank statements from STATEMENTS_DIR (read-only) every hour, imports them into
-#               Firefly and messages Telegram when there is news. Its own data is in FIREFLY_DATA/statements.
+# - import-bankstatement
+#               Reads bank statements from STATEMENTS_DIR (read-only) every hour, imports them into
+#               Firefly and messages Telegram when there is news. Its own data is in FIREFLY_DATA/import-bankstatement.
 
 name: firefly
 
@@ -90,9 +91,9 @@ services:
     networks: [firefly]
     security_opt: [apparmor=unconfined, seccomp=unconfined]
 
-  statements:
-    image: ghcr.io/therepos/firefly-statements:latest
-    container_name: firefly-statements
+  import-bankstatement:
+    image: ghcr.io/therepos/firefly-import-bankstatement:latest
+    container_name: firefly-import-bankstatement
     restart: unless-stopped
     environment:
       TZ: ${TZ:-Asia/Singapore}
@@ -107,7 +108,7 @@ services:
       AI_API_KEY: ${AI_API_KEY:-}
     volumes:
       - ${STATEMENTS_DIR:-/mnt/sec/media/shared/@apphub/firefly/statements}:/statements:ro
-      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/statements:/data
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/import-bankstatement:/data
     depends_on: [app]
     networks: [firefly]
     labels:

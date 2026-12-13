@@ -1,0 +1,62 @@
+{
+  "folder": "/statements",
+  "state_file": "/data/state.json",
+  "firefly_url": "http://app:8080",
+  "llm_min_confidence": 0.7,
+
+  "accounts": {
+    "posb_savings":     {"name": "POSB Savings", "role": "savingAsset"},
+    "ocbc_savings":     {"name": "OCBC Savings", "role": "savingAsset"},
+    "posb_credit_card": {"name": "POSB Credit Card", "role": "ccAsset",
+                         "extra": {"credit_card_type": "monthlyFull", "monthly_payment_date": "2026-01-01"}},
+    "grabpay_wallet":   {"name": "GrabPay Wallet", "role": "defaultAsset"},
+    "paylah_wallet":    {"name": "PayLah Wallet", "role": "defaultAsset"}
+  },
+
+  "transfer_match_days": 5,
+  "transfer_rules": [
+    {"account": "posb_savings", "direction": "out", "other_account": "posb_credit_card",
+     "match": "(posb|dbs)[^\\n]*(card|everyday)[^\\n]*(payment|pmt)|(credit card|card) (bill )?payment[^\\n]*(posb|dbs)"},
+    {"account": "ocbc_savings", "direction": "out", "other_account": "posb_credit_card",
+     "match": "(posb|dbs)[^\\n]*(card|everyday)[^\\n]*(payment|pmt)|(credit card|card) (bill )?payment[^\\n]*(posb|dbs)"},
+    {"account": "posb_credit_card", "direction": "in", "other_account": "posb_savings",
+     "match": "^(payment|pymt|giro payment|payment - thank you|payment received)\\b"},
+    {"account": "posb_savings", "direction": "out", "other_account": "grabpay_wallet",
+     "match": "grab ?pay[^\\n]*top ?-?up|top ?-?up[^\\n]*grab"},
+    {"account": "posb_credit_card", "direction": "out", "other_account": "grabpay_wallet",
+     "match": "grab ?pay[^\\n]*top ?-?up|top ?-?up[^\\n]*grab"},
+    {"account": "ocbc_savings", "direction": "out", "other_account": "grabpay_wallet",
+     "match": "grab ?pay[^\\n]*top ?-?up|top ?-?up[^\\n]*grab"},
+    {"account": "posb_savings", "direction": "out", "other_account": "paylah_wallet",
+     "match": "paylah[^\\n]*top ?-?up|top ?-?up[^\\n]*paylah"}
+  ],
+
+  "categories": [
+    "Food", "Groceries", "Retail", "Apparel", "Travel", "Health", "Subscriptions", "Utilities",
+    "Household", "Insurance", "Entertainment", "Education", "Business", "Loans", "Tax", "Other Expenses"
+  ],
+  "income_categories": ["Salary", "Interest", "Other Income"],
+
+  "keyword_rules": [
+    {"match": "salary|payroll", "category": "Salary", "direction": "in"},
+    {"match": "interest (credit|earned)|\\bint(erest)? cr", "category": "Interest", "direction": "in"},
+    {"match": "cashback|rebate", "category": "Other Income", "direction": "in"},
+    {"match": "threeminuteslab|three minutes lab", "category": "Business", "direction": "out"},
+    {"match": "carousell", "category": "Other Income", "direction": "in"},
+    {"match": "carousell", "category": "Other Expenses", "direction": "out"},
+    {"match": "my preferred payment plan|cards il\\b|instal+ment", "category": "Loans"},
+    {"match": "great eastern|prudential|aia\\b|income insurance|ntuc income|manulife|singlife|hsbc life|fwd\\b", "category": "Insurance"},
+    {"match": "fairprice|ntuc|cold storage|sheng siong|giant|don don donki|redmart|prime supermarket|7-eleven|cheers", "category": "Groceries"},
+    {"match": "grabfood|foodpanda|deliveroo|mcdonald|kfc|starbucks|toast box|ya kun|koufu|kopitiam|food republic|foodfare", "category": "Food"},
+    {"match": "\\bgrab\\b(?!.*food)|gojek|tada|zig|comfort|cdg|bus/mrt|simplygo|ez-?link|transitlink|shell|esso|caltex|spc\\b|sinopec|parking|ura\\b|erp\\b|singapore airlines|scoot|jetstar|airasia|agoda|booking\\.com|expedia|airbnb|trip\\.com", "category": "Travel"},
+    {"match": "sp services|sp group|\\bpub\\b|town council|singtel|starhub|\\bm1\\b|circles|simba|giga|myrepublic", "category": "Utilities"},
+    {"match": "netflix|spotify|disney|youtube|apple\\.com|icloud|google \\*|openai|anthropic|claude\\.ai|chatgpt|annual fee", "category": "Subscriptions"},
+    {"match": "uniqlo|h&m|zara|cotton on|charles & keith|skechers|sephora", "category": "Apparel"},
+    {"match": "shopee|lazada|amazon|taobao|ikea|courts|harvey norman|challenger|popular|daiso", "category": "Retail"},
+    {"match": "guardian|watsons|polyclinic|clinic|hospital|pharmacy|dental", "category": "Health"},
+    {"match": "iras|cpf|ica\\b|lta\\b|\\bmom\\b", "category": "Tax"},
+    {"match": "udemy|coursera|skillsfuture|tuition|school fees", "category": "Education"},
+    {"match": "late (payment )?(fee|charge)|finance charge|service charge|fall.?below fee", "category": "Other Expenses"},
+    {"match": "golden village|shaw|cathay|klook|steam|playstation|nintendo", "category": "Entertainment"}
+  ]
+}

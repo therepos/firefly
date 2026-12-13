@@ -1,0 +1,119 @@
+# Firefly III with its own bank statement import. Deploy as a Portainer stack from this repo
+# (Repository: https://github.com/therepos/firefly, Compose path: docker-compose.yml), or run
+# `docker compose up -d` next to a filled-in .env file. Settings are in .env.example.
+#
+# - app         Firefly III itself, on port FIREFLY_PORT (3033 unless set).
+# - db          MariaDB. Data in FIREFLY_DATA/db.
+# - cron        Calls Firefly's daily jobs (recurring transactions, bills) at 03:00 Singapore time.
+# - import-bankstatement
+#               Reads bank statements from STATEMENTS_DIR (read-only) every hour, imports them into
+#               Firefly and messages Telegram when there is news. Its own data is in FIREFLY_DATA/import-bankstatement.
+
+name: firefly
+
+services:
+  app:
+    image: fireflyiii/core:latest
+    container_name: firefly
+    restart: unless-stopped
+    environment:
+      APP_KEY: ${APP_KEY:?set APP_KEY (exactly 32 characters) in the stack environment variables}
+      APP_URL: ${APP_URL:?set APP_URL (the address you open Firefly at) in the stack environment variables}
+      STATIC_CRON_TOKEN: ${STATIC_CRON_TOKEN:?set STATIC_CRON_TOKEN (exactly 32 characters) in the stack environment variables}
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_LOG_LEVEL: notice
+      TZ: ${TZ:-Asia/Singapore}
+      DEFAULT_LANGUAGE: en_US
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_DATABASE: firefly
+      DB_USERNAME: firefly
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in the stack environment variables}
+      TRUSTED_PROXIES: "**"
+      # Mail is optional (password resets, reports). Without MAIL_HOST, mail only goes to the log.
+      MAIL_MAILER: ${MAIL_MAILER:-log}
+      MAIL_HOST: ${MAIL_HOST:-}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-tls}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+    volumes:
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/upload:/var/www/html/storage/upload
+    ports:
+      - "${FIREFLY_PORT:-3033}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [firefly]
+    security_opt: [apparmor=unconfined, seccomp=unconfined]
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+  db:
+    image: mariadb:11.8
+    container_name: firefly-db
+    restart: unless-stopped
+    stop_grace_period: 60s   # let MariaDB finish shutting down; a kill can corrupt its logs
+    environment:
+      MARIADB_DATABASE: firefly
+      MARIADB_USER: firefly
+      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in the stack environment variables}
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+      TZ: ${TZ:-Asia/Singapore}
+    volumes:
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [firefly]
+    security_opt: [apparmor=unconfined, seccomp=unconfined]
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"   # database upgrades are done by hand
+
+  cron:
+    image: alpine:3
+    container_name: firefly-cron
+    restart: unless-stopped
+    environment:
+      STATIC_CRON_TOKEN: ${STATIC_CRON_TOKEN:?set STATIC_CRON_TOKEN in the stack environment variables}
+    # The container clock is UTC: 19:00 UTC is 03:00 in Singapore. Calls Firefly inside the stack,
+    # so it doesn't depend on the public address.
+    command: >-
+      sh -c 'echo "0 19 * * * wget -qO- http://app:8080/api/v1/cron/$$STATIC_CRON_TOKEN; echo" | crontab -
+      && exec crond -f -L /dev/stdout'
+    depends_on: [app]
+    networks: [firefly]
+    security_opt: [apparmor=unconfined, seccomp=unconfined]
+
+  import-bankstatement:
+    image: ghcr.io/therepos/firefly-import-bankstatement:latest
+    container_name: firefly-import-bankstatement
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Singapore}
+      FIREFLY_URL: http://app:8080
+      FIREFLY_TOKEN: ${FIREFLY_TOKEN:-}          # made in Firefly after the first sign-in; empty = import waits
+      INTERVAL_MINUTES: ${INTERVAL_MINUTES:-60}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      AI_GUESS: ${AI_GUESS:-off}                 # on = ask an AI model about lines nothing else can place
+      AI_BASE_URL: ${AI_BASE_URL:-https://openrouter.ai/api/v1}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+    volumes:
+      - ${STATEMENTS_DIR:-/mnt/sec/media/shared/@apphub/firefly/statements}:/statements:ro
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/import-bankstatement:/data
+    depends_on: [app]
+    networks: [firefly]
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+
+networks:
+  firefly:
+    name: firefly

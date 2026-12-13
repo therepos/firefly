@@ -1,0 +1,60 @@
+name: Build and publish the statement import image
+
+# Pull requests only build and test. A push to main publishes ghcr.io/therepos/firefly-statements.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the compose file
+        run: |
+          APP_KEY=x APP_URL=http://localhost DB_PASSWORD=x STATIC_CRON_TOKEN=x docker compose config -q
+
+      - name: Smoke test
+        run: |
+          docker build -t statements:test statements   # the build runs the tests
+          docker run --rm statements:test statements check | tee check.txt
+          grep -q "PDF support: pdftotext" check.txt
+          grep -q "FIREFLY_TOKEN isn't set" check.txt
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/firefly-statements
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=sha,format=short
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: statements
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

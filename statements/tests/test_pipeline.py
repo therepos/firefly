@@ -1,0 +1,288 @@
+"""Offline tests: fake reader + fake Firefly; touches nothing real."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import types
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import firefly_statements.readers as readers_pkg  # noqa: E402
+from firefly_statements import importer as imp_mod  # noqa: E402
+from firefly_statements.firefly import FireflyError  # noqa: E402
+from firefly_statements.model import Statement, Txn  # noqa: E402
+
+TODAY = date(2026, 12, 13)
+
+# A made-up list in the shape of merchants.json (the real one stays in the data folder, off GitHub).
+SAMPLE_MERCHANTS = {
+    "merchants": {"Benjamin Barker": "Apparel", "Amazon Prime": "Subscriptions", "Amazon": "Retail",
+                  "7-Eleven": "Groceries", "ACRA": "Business", "SingPost": "Business",
+                  "Squarespace": "Business"},
+    "aliases": {"7 Eleven": "7-Eleven", "Sqsp": "Squarespace"},
+}
+
+
+def fake_reader(name, account, marker, kind="asset"):
+    m = types.ModuleType(f"fake_{account}")
+    m.NAME, m.ACCOUNT = name, account
+
+    def detect(path, text):
+        return text.startswith(marker)
+
+    def parse(path, text):
+        lines = [l.split(",") for l in text.splitlines()[1:] if l.strip()]
+        st = Statement(reader=name, account=account, period="2026-11", balance_kind=kind)
+        for row in lines:
+            if row[0] == "OPEN":
+                st.opening_balance = Decimal(row[1]); continue
+            if row[0] == "CLOSE":
+                st.closing_balance = Decimal(row[1]); continue
+            d, desc, amt, direction = row
+            st.txns.append(Txn(d, amt, direction, desc, account))
+        return st
+    m.detect, m.parse = detect, parse
+    return m
+
+
+class FakeFF:
+    def __init__(self):
+        self.accts = {}
+        self.txns = []
+        self.fail_next = None
+
+    def accounts(self):
+        return [{"id": i, "attributes": {"name": n}} for n, i in self.accts.items()]
+
+    def create_account(self, name, role, currency="SGD", extra=None):
+        self.accts[name] = str(len(self.accts) + 1)
+        return {"id": self.accts[name]}
+
+    def find_external_id(self, ext):
+        return [t for t in self.txns if t["external_id"] == ext]
+
+    def tagged_transactions(self, tag, start, end, limit=2000):
+        return [{"attributes": {"transactions": [t]}} for t in self.txns if tag in t["tags"]]
+
+    def store_transaction(self, split, apply_rules=True):
+        if self.fail_next:
+            e, self.fail_next = self.fail_next, None
+            raise e
+        self.txns.append(dict(split))
+        return {}
+
+    def about(self):
+        return {"data": {"version": "test"}}
+
+
+def setup(tmp):
+    cfg = json.loads((ROOT / "config.json").read_text())
+    cfg["folder"] = str(tmp / "in")
+    cfg["state_file"] = str(tmp / "state.json")
+    cfg["model"] = {}
+    (tmp / "in").mkdir()
+    return cfg
+
+
+def make_importer(cfg, ff, readers, dry=False, token="t"):
+    i = imp_mod.Importer(cfg, {"FIREFLY_TOKEN": token} if token else {}, dry_run=dry, today=TODAY)
+    i.readers = readers
+    if ff is not None:
+        i.connect = lambda: (setattr(i, "ff", ff), True)[1]
+    return i
+
+
+def test_all():
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        cfg = setup(tmp)
+        savings = fake_reader("POSB Savings (test)", "posb_savings", "POSBTEST")
+        card = fake_reader("POSB Card (test)", "posb_credit_card", "CARDTEST", kind="card")
+        rds = [savings, card]
+        ff = FakeFF()
+        (tmp / "in" / "posb_nov.csv").write_text(
+            "POSBTEST\nOPEN,1000.00\n"
+            "2026-11-02,NTUC FAIRPRICE BEDOK,25.40,out\n"
+            "2026-11-03,SALARY ACME PTE LTD,5000.00,in\n"
+            "2026-11-05,POSB EVERYDAY CARD PAYMENT,300.00,out\n"
+            "2026-11-06,NTUC FAIRPRICE BEDOK,25.40,out\n"
+            "2026-11-07,MYSTERY SHOP 123,10.00,out\n"
+            "CLOSE,5639.20\n")
+        (tmp / "in" / "card_nov.csv").write_text(
+            "CARDTEST\nOPEN,300.00\n"
+            "2026-11-04,PAYMENT - THANK YOU,300.00,in\n"
+            "2026-11-10,GRAB RIDE,15.00,out\n"
+            "CLOSE,15.00\n")
+        (tmp / "in" / "random.csv").write_text("hello\n")
+        (tmp / "in" / "~$lock.csv").write_text("x")
+
+        # 1. no token: one reminder, nothing posted
+        r = make_importer(cfg, None, rds, token=None).run()
+        assert "token" in r.summary() and not ff.txns, r.summary()
+        r = make_importer(cfg, None, rds, token=None).run()
+        assert r.summary() == "", "reminder must be once a day"
+
+        # 2. dry run posts nothing
+        r = make_importer(cfg, ff, rds, dry=True).run()
+        assert not ff.txns and len(r.dry) == 7, len(r.dry)
+
+        # 3. real run
+        r = make_importer(cfg, ff, rds).run()
+        s = r.summary()
+        types_ = [t["type"] for t in ff.txns]
+        assert types_.count("transfer") == 1, types_            # card payment recorded once
+        assert len(ff.txns) == 6, len(ff.txns)                   # 5 savings + 2 card - 1 duplicate transfer
+        cats = {t["description"]: t.get("category_name") for t in ff.txns}
+        assert cats["NTUC FAIRPRICE BEDOK"] == "Groceries"
+        assert cats["SALARY ACME PTE LTD"] == "Salary"
+        assert cats["GRAB RIDE"] == "Travel"
+        mystery = [t for t in ff.txns if t["description"] == "MYSTERY SHOP 123"][0]
+        assert "needs-review" in mystery["tags"] and "category_name" not in mystery
+        assert len({t["external_id"] for t in ff.txns}) == 6    # two identical NTUC lines kept apart
+        assert "random.csv wasn't imported" in s and "1 need a category" in s, s
+
+        # 4. second run: silent, nothing added
+        r = make_importer(cfg, ff, rds).run()
+        assert r.summary() == "" and len(ff.txns) == 6, r.summary()
+
+        # 5. overlapping re-download of the same statement under a new name: no duplicates
+        (tmp / "in" / "posb_nov (1).csv").write_text((tmp / "in" / "posb_nov.csv").read_text() + "\n")
+        r = make_importer(cfg, ff, rds).run()
+        assert len(ff.txns) == 6 and "0 added" in r.summary(), r.summary()
+
+        # 6. learning: you fix the mystery shop's category, next statement uses it
+        mystery["category_name"] = "Retail"
+        (tmp / "in" / "posb_dec.csv").write_text("POSBTEST\n2026-12-01,MYSTERY SHOP 999,12.00,out\n")
+        make_importer(cfg, ff, rds).run()
+        assert ff.txns[-1].get("category_name") == "Retail", ff.txns[-1]
+
+        # 7. balances that don't add up: file refused, reported once
+        (tmp / "in" / "bad.csv").write_text("POSBTEST\nOPEN,100\n2026-12-02,X,10,out\nCLOSE,95\n")
+        n = len(ff.txns)
+        r = make_importer(cfg, ff, rds).run()
+        assert "don't add up" in r.summary() and len(ff.txns) == n, r.summary()
+        assert make_importer(cfg, ff, rds).run().summary() == ""
+
+        # 8. Firefly unreachable mid-file: error raised for the wrapper, file retried later
+        (tmp / "in" / "posb_dec2.csv").write_text("POSBTEST\n2026-12-03,FAIRPRICE,5,out\n2026-12-04,FAIRPRICE,6,out\n")
+        ff.fail_next = FireflyError("down")
+        try:
+            make_importer(cfg, ff, rds).run()
+            raise AssertionError("expected FireflyError")
+        except FireflyError:
+            pass
+        make_importer(cfg, ff, rds).run()
+        assert sum(t["description"] == "FAIRPRICE" for t in ff.txns) == 2
+
+        # 9. reader-set change retries unknown files
+        other = fake_reader("Hello (test)", "ocbc_savings", "hello")
+        r = make_importer(cfg, ff, rds + [other]).run()
+        assert "no transactions" in r.summary(), r.summary()
+        print("all tests passed")
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_categories():
+    from firefly_statements.classify import Classifier, MerchantList
+
+    class NoModel:
+        def guess(self, txns, *a):
+            raise AssertionError("model must not be asked about " + ", ".join(t.description for t in txns))
+
+    cfg = json.loads((ROOT / "config.json").read_text())
+    merchants = MerchantList(SAMPLE_MERCHANTS["merchants"], SAMPLE_MERCHANTS["aliases"])
+    clf = Classifier(cfg, {}, NoModel(), merchants)
+    cases = {
+        "BENJAMIN BARKER - ION SINGAPORE SG": "Apparel",       # known merchant
+        "AMAZON PRIME SG": "Subscriptions",                     # longest name wins over Amazon
+        "AMAZON MARKETPLACE SG": "Retail",
+        "7-ELEVEN-CITYLINK MALL SINGAPORE": "Groceries",        # alias
+        "NTUC INCOME INSURANCE": "Insurance",                   # not groceries
+        "BUS/MRT 123456 SINGAPORE": "Travel",                   # old Transport is now Travel
+        "ACRA BIZFILE": "Business",
+        "CAROUSELL PTE LTD": "Other Expenses",                  # money out
+        "SINGPOST": "Business",
+        "SQSP* SQUARESPACE INC": "Business",
+    }
+    txns = [Txn("2026-11-01", "10", "out", d, "posb_credit_card") for d in cases]
+    cin = clf.classify_all([Txn("2026-11-01", "10", "in", "CAROUSELL PTE LTD", "posb_savings")])
+    assert cin[0][0] == "Other Income", cin
+    got = [c for c, _ in clf.classify_all(txns)]
+    for (d, want), g in zip(cases.items(), got):
+        assert g == want, (d, g, want)
+    allowed = set(cfg["categories"]) | set(cfg["income_categories"])
+    real = Path(os.environ.get("MERCHANTS_FILE", ""))     # check your own list too: MERCHANTS_FILE=...
+    if real.is_file():
+        data = json.loads(real.read_text())
+        bad = {c for c in data["merchants"].values() if c is not None} - allowed
+        assert not bad, bad
+    for r in cfg["keyword_rules"]:
+        assert r["category"] in allowed, r
+
+
+def test_container():
+    """Container pieces: AI guess off by default, only statement files picked up, service messages."""
+    from firefly_statements.importer import ai_model, candidate_files
+    from firefly_statements import service as svc_mod
+    assert ai_model({}) is None
+    assert ai_model({"AI_GUESS": "on"}) is None                      # no model or key: stays off
+    assert ai_model({"AI_MODEL": "x", "AI_API_KEY": "k"}) is None     # not switched on
+    m = ai_model({"AI_GUESS": "on", "AI_MODEL": "x", "AI_API_KEY": "k"})
+    assert m and m.url == "https://openrouter.ai/api/v1/chat/completions", m and m.url
+    m = ai_model({"AI_GUESS": "on", "AI_MODEL": "x", "AI_API_KEY": "k", "AI_BASE_URL": "http://h:1/v1/"})
+    assert m.url == "http://h:1/v1/chat/completions"
+
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        for n in ("a.pdf", "b.CSV", "c.xlsx", "INSTALL.md", "x.py", "cfg.json", ".hidden.pdf", "d.pdf.crdownload"):
+            (tmp / n).write_text("x")
+        (tmp / "sub").mkdir()
+        got = sorted(p.name for p in candidate_files(tmp))
+        assert got == ["a.pdf", "b.CSV", "c.xlsx"], got
+
+        sent = []
+        cfg = json.loads((ROOT / "config.json").read_text())
+        cfg["folder"], cfg["state_file"] = str(tmp / "in"), str(tmp / "state.json")
+        (tmp / "in").mkdir()
+
+        class Boom:
+            def __init__(self, *a, **k): pass
+            def run(self): raise FireflyError("down", status=None)
+
+        s = svc_mod.Service({}, lambda env: cfg)
+        s.tell = lambda text, once_a_day=None: sent.append(text)
+        real = svc_mod.Importer
+        svc_mod.Importer = Boom
+        try:
+            for _ in range(4):
+                s.run_once()
+        finally:
+            svc_mod.Importer = real
+        assert len(sent) == 1 and "3 runs" in sent[0], sent
+        sent.clear()
+        s.run_once()                         # empty folder: quiet, and the outage count resets
+        assert sent == [] and s.unreachable == 0
+
+        env = {"DATA_DIR": str(tmp / "data"), "STATEMENTS_FOLDER": str(tmp / "in")}
+        assert not svc_mod.adopt_merchants(env)                    # nothing staged
+        (tmp / "in" / "merchants.json").write_text(json.dumps(SAMPLE_MERCHANTS))
+        assert svc_mod.adopt_merchants(env)
+        assert json.loads((tmp / "data" / "merchants.json").read_text()) == SAMPLE_MERCHANTS
+        (tmp / "in" / "merchants.json").write_text("{}")
+        assert not svc_mod.adopt_merchants(env)                    # never overwrites the data folder's copy
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    test_all()
+    test_categories()
+    print("category tests passed")
+    test_container()
+    print("container tests passed")

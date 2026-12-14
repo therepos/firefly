@@ -79,6 +79,9 @@ class FakeFF:
     def about(self):
         return {"data": {"version": "test"}}
 
+    def ensure_currency(self, code, make_primary_if_empty=False):
+        self.currencies = getattr(self, "currencies", []) + [(code, make_primary_if_empty)]
+
 
 def setup(tmp):
     cfg = json.loads((ROOT / "config.json").read_text())
@@ -123,7 +126,7 @@ def test_all():
 
         # 1. no token: one reminder, nothing posted
         r = make_importer(cfg, None, rds, token=None).run()
-        assert "token" in r.summary() and not ff.txns, r.summary()
+        assert "isn't connected yet" in r.summary() and not ff.txns, r.summary()
         r = make_importer(cfg, None, rds, token=None).run()
         assert r.summary() == "", "reminder must be once a day"
 
@@ -276,8 +279,82 @@ def test_container():
         assert json.loads((tmp / "data" / "merchants.json").read_text()) == SAMPLE_MERCHANTS
         (tmp / "in" / "merchants.json").write_text("{}")
         assert not svc_mod.adopt_merchants(env)                    # never overwrites the data folder's copy
+
+        # The Firefly token: FIREFLY_TOKEN wins, else the helper's file; a refused file token asks for a new one.
+        from import_bankstatement.importer import firefly_token
+        data = tmp / "data"
+        env = {"DATA_DIR": str(data)}
+        assert firefly_token(env) == ""
+        (data / "firefly-token").write_text("file-token\n")
+        assert firefly_token(env) == "file-token"
+        assert firefly_token({**env, "FIREFLY_TOKEN": " env-token "}) == "env-token"
+
+        class Refused(Boom):
+            def run(self): raise FireflyError("no", status=401)
+
+        sent.clear()
+        s = svc_mod.Service(env, lambda env: cfg)
+        s.tell = lambda text, once_a_day=None: sent.append(text)
+        svc_mod.Importer = Refused
+        try:
+            s.run_once()
+        finally:
+            svc_mod.Importer = real
+        assert sent == [] and (data / "firefly-token.rejected").exists(), sent
+        assert firefly_token(env) == ""
+        s.run_once()                                               # no token now: quiet, nothing to import
+        assert not s.had_token
+        (data / "firefly-token.rejected").unlink()                 # the helper made a new token
+        (data / "firefly-token").write_text("new-token")
+        s.run_once()
+        assert len(sent) == 1 and "connected to Firefly" in sent[0], sent
+        s.run_once()
+        assert len(sent) == 1, sent                                # said once
+
+        sent.clear()
+        s = svc_mod.Service({"FIREFLY_TOKEN": "env-token", "DATA_DIR": str(data)}, lambda env: cfg)
+        s.tell = lambda text, once_a_day=None: sent.append(text)
+        svc_mod.Importer = Refused
+        try:
+            s.run_once()
+        finally:
+            svc_mod.Importer = real
+        assert len(sent) == 1 and "refused the access token" in sent[0], sent
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_currency():
+    from import_bankstatement.firefly import Firefly
+
+    class Scripted(Firefly):
+        def __init__(self, currencies, primary, txns):
+            super().__init__("http://x", "t")
+            self.cur, self.primary, self.txns, self.calls = currencies, primary, txns, []
+
+        def _all(self, path, params=None, limit=500):
+            assert path == "/currencies"
+            return [{"attributes": {"code": c, "enabled": e}} for c, e in self.cur.items()]
+
+        def _req(self, method, path, params=None, body=None):
+            self.calls.append((method, path))
+            if path == "/currencies/primary":
+                return {"data": {"attributes": {"code": self.primary}}}
+            if path == "/transactions":
+                return {"meta": {"pagination": {"total": self.txns}}}
+            return {}
+
+    ff = Scripted({"EUR": True}, "EUR", 0)          # fresh Firefly: no SGD at all
+    ff.ensure_currency("SGD", make_primary_if_empty=True)
+    assert ("POST", "/currencies") in ff.calls and ("POST", "/currencies/SGD/primary") in ff.calls, ff.calls
+    ff = Scripted({"EUR": True, "SGD": False}, "EUR", 5)   # in use: turn on, leave main currency alone
+    ff.ensure_currency("SGD", make_primary_if_empty=True)
+    assert ("POST", "/currencies/SGD/enable") in ff.calls, ff.calls
+    assert ("POST", "/currencies/SGD/primary") not in ff.calls, ff.calls
+    ff = Scripted({"SGD": True}, "SGD", 0)
+    ff.ensure_currency("SGD", make_primary_if_empty=True)
+    assert [c for c in ff.calls if c[0] == "POST"] == [], ff.calls
+    print("currency tests passed")
 
 
 if __name__ == "__main__":
@@ -285,4 +362,5 @@ if __name__ == "__main__":
     test_categories()
     print("category tests passed")
     test_container()
+    test_currency()
     print("container tests passed")

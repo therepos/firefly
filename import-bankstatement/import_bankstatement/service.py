@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .firefly import FireflyError
-from .importer import Importer
+from .importer import Importer, firefly_token, token_rejected
 from .notify import Telegram
 
 PREFIX = "Bank statements: "
@@ -26,6 +26,7 @@ class Service:
         self.tg = Telegram.from_env(env)
         self.unreachable = 0
         self.said = {}  # notice -> date it was last sent
+        self.had_token = bool(firefly_token(env))
 
     def tell(self, text, once_a_day=None):
         if once_a_day:
@@ -38,6 +39,10 @@ class Service:
             log("Telegram didn't take the message (check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID).")
 
     def run_once(self):
+        has = bool(firefly_token(self.env))
+        if has and not self.had_token:
+            self.tell(f"{PREFIX}connected to Firefly. Statements you drop in the folder go in from now on.")
+        self.had_token = has
         try:
             cfg = self.settings(self.env)
         except (OSError, ValueError) as e:
@@ -46,6 +51,9 @@ class Service:
             res = Importer(cfg, self.env).run()
         except FireflyError as e:
             if e.status in (401, 403):
+                if token_rejected(self.env):
+                    log("Firefly refused the access token; asked the firefly-token helper for a new one.")
+                    return None
                 return self.tell(f"{PREFIX}Firefly refused the access token. Make a new one in Firefly "
                                  "(Options > Profile > OAuth > Personal Access Tokens) and put it in "
                                  "FIREFLY_TOKEN in the stack's environment variables.", once_a_day="token")
@@ -99,4 +107,10 @@ def serve(env):
     log(f"Started; checking the statements folder every {minutes} minutes.")
     while True:
         svc.run_once()
-        time.sleep(minutes * 60)
+        # Until Firefly is connected, look again every minute so it starts soon after you sign up.
+        waited = 0
+        while waited < minutes * 60:
+            time.sleep(60)
+            waited += 60
+            if not svc.had_token and firefly_token(env):
+                break

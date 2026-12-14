@@ -4,7 +4,7 @@
 bank statement import, `import-bankstatement`. Drop statements into one folder; they are read, sorted into categories and
 added to Firefly, and Telegram tells you what came in.
 
-One stack, four containers:
+One stack:
 
 | Container | What it does |
 |---|---|
@@ -12,6 +12,8 @@ One stack, four containers:
 | `firefly-db` | MariaDB 11.8 (LTS) |
 | `firefly-cron` | Runs Firefly's daily jobs (recurring transactions, bills) at 03:00 Singapore time |
 | `firefly-import-bankstatement` | Imports bank statements (`ghcr.io/therepos/firefly-import-bankstatement`, built from `import-bankstatement/`) |
+| `firefly-init` | Runs once at each start: makes the folders and, the first time, the secrets |
+| `firefly-token` | Gives the import its Firefly access token once you have an account, and renews it |
 
 Tools in this repo are named `<function>-<doc type>`, like `import-bankstatement`, so more
 `import-…` tools can join later.
@@ -25,41 +27,50 @@ Portainer: **Stacks → Add stack → Repository**
 - URL: `https://github.com/therepos/firefly` (public, no sign-in needed)
 - Reference: `refs/heads/main`
 - Compose path: `docker-compose.yml`
-- Environment variables: the ones in [`.env.example`](.env.example). `APP_KEY`, `APP_URL`,
-  `DB_PASSWORD` and `STATIC_CRON_TOKEN` are required; the stack refuses to deploy without them.
+- Environment variables: none needed. Optional ones are in [`.env.example`](.env.example).
 
 Or any machine with Docker:
 
 ```sh
 git clone https://github.com/therepos/firefly && cd firefly
-cp .env.example .env   # fill in the required values
 docker compose up -d
 ```
 
-Then:
+Then open Firefly at `http://<host>:3033` and register. The first user is the owner, and the
+only step left. A minute or two later the import connects by itself and starts reading the
+statements folder.
 
-1. Open Firefly (`APP_URL`, or `http://<host>:3033`) and register the first user. That user is the owner.
-2. **Options → Profile → OAuth → Personal Access Tokens → Create new token.** Put it in
-   `FIREFLY_TOKEN` and redeploy. Until then `import-bankstatement` waits and says so in its log.
-3. Optional: set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for messages.
+Optional: set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` to get a message after each import.
 
-The `import-bankstatement` image is published to ghcr when `main` changes. A new ghcr package starts private:
-make it public once (**Package settings → Change visibility**), or add a ghcr.io registry in Portainer.
+What happens on its own:
+
+- **Secrets.** On first start `firefly-init` makes `APP_KEY`, the database password and the cron
+  token as files in `FIREFLY_DATA/secrets`. They're kept across redeploys and reinstalls. Lose
+  them and the database can't be opened, so back them up with the rest of `FIREFLY_DATA`.
+- **Access token.** `firefly-token` checks every minute. Once a Firefly user exists it makes a
+  token named `import-bankstatement` for the first user and writes it to
+  `FIREFLY_DATA/import-bankstatement/firefly-token`. If Firefly ever refuses it, or it's 300 days
+  old, a new one is made. You'll see it under **Options → Profile → OAuth**; don't revoke it.
+- **Currency.** A fresh Firefly has no SGD and uses EUR. The first import adds SGD and, while
+  Firefly is still empty, makes it the main currency.
+
+The `import-bankstatement` image is published to ghcr when `main` changes.
 
 ### Where things live
 
 | Host path (default) | Set with | What |
 |---|---|---|
+| `/mnt/sec/apps/firefly/secrets` | `FIREFLY_DATA` | Secrets the stack made (`app_key`, `db_password`, `cron_token`) |
 | `/mnt/sec/apps/firefly/db` | `FIREFLY_DATA` | Database |
 | `/mnt/sec/apps/firefly/upload` | `FIREFLY_DATA` | Attachments uploaded in Firefly |
-| `/mnt/sec/apps/firefly/import-bankstatement` | `FIREFLY_DATA` | Import state, merchant list, optional own `config.json` |
+| `/mnt/sec/apps/firefly/import-bankstatement` | `FIREFLY_DATA` | Import state, access token, merchant list, optional own `config.json` |
 | `/mnt/sec/media/shared/@apphub/firefly/statements` | `STATEMENTS_DIR` | Statements you drop in (mounted read-only) |
 
 Back up `FIREFLY_DATA`; everything else can be rebuilt from this repo.
 
 ### Update
 
-Watchtower updates `firefly` and `firefly-import-bankstatement`. The database is pinned and updated by hand.
+Watchtower updates `firefly`, `firefly-token` and `firefly-import-bankstatement`. The database is pinned and updated by hand.
 
 ## import-bankstatement
 

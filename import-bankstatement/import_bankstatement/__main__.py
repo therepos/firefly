@@ -67,7 +67,8 @@ def check(cfg, env):
                            ("pypdf", importlib.util.find_spec("pypdf"))) if ok]
     print("PDF support:", ", ".join(pdf) if pdf else "NONE (PDF statements can't be read; CSV still works)")
     if not imp.connect():
-        print("Firefly: FIREFLY_TOKEN isn't set, so the import stays off.")
+        print("Firefly: not connected yet (no token). Create your account in Firefly; the "
+              "firefly-token helper then connects the import by itself.")
     else:
         try:
             v = imp.ff.about()["data"].get("version")

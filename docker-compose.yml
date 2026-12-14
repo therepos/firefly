@@ -1,10 +1,15 @@
 # Firefly III with its own bank statement import. Deploy as a Portainer stack from this repo
 # (Repository: https://github.com/therepos/firefly, Compose path: docker-compose.yml), or run
-# `docker compose up -d` next to a filled-in .env file. Settings are in .env.example.
+# `docker compose up -d`. Nothing needs to be filled in: every setting is optional (see .env.example).
 #
+# - init        Runs once at each start. Makes the stack's secrets on the very first start and keeps
+#               them in FIREFLY_DATA/secrets (back that folder up with the data; never share it).
 # - app         Firefly III itself, on port FIREFLY_PORT (3033 unless set).
 # - db          MariaDB. Data in FIREFLY_DATA/db.
 # - cron        Calls Firefly's daily jobs (recurring transactions, bills) at 03:00 Singapore time.
+# - firefly-token
+#               Once you have created your account in Firefly, makes an access token for the import
+#               and renews it before it runs out. Nothing to copy or paste.
 # - import-bankstatement
 #               Reads bank statements from STATEMENTS_DIR (read-only) every hour, imports them into
 #               Firefly and messages Telegram when there is news. Its own data is in FIREFLY_DATA/import-bankstatement.
@@ -12,14 +17,43 @@
 name: firefly
 
 services:
+  init:
+    image: alpine:3
+    container_name: firefly-init
+    restart: "no"
+    # Makes each secret once (32 random letters and digits) and never changes it afterwards: the
+    # database password and the key that encrypts Firefly's data must stay the same for good.
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        mkdir -p /data/secrets /data/upload /data/db /data/import-bankstatement
+        chmod 711 /data/secrets
+        chown 33:33 /data/upload    # Firefly runs as www-data (33) and stores attachments here
+        for name in app_key db_password cron_token; do
+          f=/data/secrets/$$name
+          if [ ! -s "$$f" ]; then
+            head -c 4096 /dev/urandom | tr -dc 'A-Za-z0-9' | head -c 32 > "$$f.new"
+            mv "$$f.new" "$$f"
+            echo "Made $$name"
+          fi
+          chmod 644 "$$f"
+        done
+        echo "Secrets are ready in FIREFLY_DATA/secrets."
+    volumes:
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}:/data
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
   app:
     image: fireflyiii/core:latest
     container_name: firefly
     restart: unless-stopped
     environment:
-      APP_KEY: ${APP_KEY:?set APP_KEY (exactly 32 characters) in the stack environment variables}
-      APP_URL: ${APP_URL:?set APP_URL (the address you open Firefly at) in the stack environment variables}
-      STATIC_CRON_TOKEN: ${STATIC_CRON_TOKEN:?set STATIC_CRON_TOKEN (exactly 32 characters) in the stack environment variables}
+      APP_KEY_FILE: /secrets/app_key
+      APP_URL: ${APP_URL:-http://localhost}     # only used in emails; optional
+      STATIC_CRON_TOKEN_FILE: /secrets/cron_token
       APP_ENV: production
       APP_DEBUG: "false"
       APP_LOG_LEVEL: notice
@@ -30,7 +64,7 @@ services:
       DB_PORT: "3306"
       DB_DATABASE: firefly
       DB_USERNAME: firefly
-      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in the stack environment variables}
+      DB_PASSWORD_FILE: /secrets/db_password
       TRUSTED_PROXIES: "**"
       # Mail is optional (password resets, reports). Without MAIL_HOST, mail only goes to the log.
       MAIL_MAILER: ${MAIL_MAILER:-log}
@@ -42,9 +76,12 @@ services:
       MAIL_FROM: ${MAIL_FROM:-}
     volumes:
       - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/upload:/var/www/html/storage/upload
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/secrets:/secrets:ro
     ports:
       - "${FIREFLY_PORT:-3033}:8080"
     depends_on:
+      init:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
     networks: [firefly]
@@ -60,11 +97,15 @@ services:
     environment:
       MARIADB_DATABASE: firefly
       MARIADB_USER: firefly
-      MARIADB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in the stack environment variables}
+      MARIADB_PASSWORD_FILE: /secrets/db_password
       MARIADB_RANDOM_ROOT_PASSWORD: "yes"
       TZ: ${TZ:-Asia/Singapore}
     volumes:
       - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/db:/var/lib/mysql
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/secrets:/secrets:ro
+    depends_on:
+      init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
@@ -80,16 +121,100 @@ services:
     image: alpine:3
     container_name: firefly-cron
     restart: unless-stopped
-    environment:
-      STATIC_CRON_TOKEN: ${STATIC_CRON_TOKEN:?set STATIC_CRON_TOKEN in the stack environment variables}
     # The container clock is UTC: 19:00 UTC is 03:00 in Singapore. Calls Firefly inside the stack,
     # so it doesn't depend on the public address.
-    command: >-
-      sh -c 'echo "0 19 * * * wget -qO- http://app:8080/api/v1/cron/$$STATIC_CRON_TOKEN; echo" | crontab -
-      && exec crond -f -L /dev/stdout'
+    command:
+      - sh
+      - -c
+      - |
+        echo '0 19 * * * wget -qO- "http://app:8080/api/v1/cron/$$(cat /secrets/cron_token)"; echo' | crontab -
+        exec crond -f -L /dev/stdout
+    volumes:
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/secrets:/secrets:ro
     depends_on: [app]
     networks: [firefly]
     security_opt: [apparmor=unconfined, seccomp=unconfined]
+
+  firefly-token:
+    image: fireflyiii/core:latest
+    container_name: firefly-token
+    restart: unless-stopped
+    user: root          # writes the token into the import's data folder
+    environment:
+      TZ: ${TZ:-Asia/Singapore}
+      APP_ENV: production
+      APP_DEBUG: "false"
+      LOG_CHANNEL: stdout
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: "3306"
+      DB_DATABASE: firefly
+      DB_USERNAME: firefly
+      # Waits for the first Firefly account, then makes it a personal access token named
+      # import-bankstatement (the same kind as Options > Profile > OAuth in Firefly) and writes it to
+      # the import's data folder. Makes a new one when the import says Firefly refused it, and
+      # renews it after 300 days (tokens last a year). Older import-bankstatement tokens are revoked.
+      TOKEN_HELPER: |
+        chdir('/var/www/html');
+        require 'vendor/autoload.php';
+        $$app = require 'bootstrap/app.php';
+        $$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+        $$file = '/import/firefly-token';
+        $$bad = '/import/firefly-token.rejected';
+        $$said = '';
+        while (true) {
+            $$need = !is_file($$file) || is_file($$bad) || filemtime($$file) < time() - 300 * 86400;
+            if ($$need) {
+                try {
+                    Illuminate\Support\Facades\DB::reconnect();
+                    $$user = FireflyIII\User::query()->orderBy('id')->first();
+                    if (null === $$user) {
+                        $$msg = 'Waiting for the first Firefly account to be created.';
+                    } elseif (!FireflyIII\Support\System\OAuthKeys::keysInDatabase()
+                              || !FireflyIII\Support\System\OAuthKeys::restoreKeysFromDB()) {
+                        $$msg = 'Waiting for Firefly to finish setting up its sign-in keys.';
+                    } else {
+                        @chmod(Laravel\Passport\Passport::keyPath('oauth-private.key'), 0600);
+                        @chmod(Laravel\Passport\Passport::keyPath('oauth-public.key'), 0600);
+                        $$clients = Illuminate\Support\Facades\DB::table('oauth_clients')
+                            ->where('grant_types', '["personal_access"]')->whereNull('owner_id')->count();
+                        if (0 === $$clients) {
+                            app(Laravel\Passport\ClientRepository::class)
+                                ->createPersonalAccessGrantClient('Firefly III Personal Access Grant Client', null);
+                        }
+                        $$user->tokens()->where('name', 'import-bankstatement')->update(['revoked' => true]);
+                        $$token = $$user->createToken('import-bankstatement')->accessToken;
+                        file_put_contents($$file.'.new', $$token.PHP_EOL);
+                        chmod($$file.'.new', 0600);
+                        rename($$file.'.new', $$file);
+                        if (is_file($$bad)) {
+                            unlink($$bad);
+                        }
+                        $$msg = 'Made an access token for the import (Firefly user #'.$$user->id.').';
+                    }
+                } catch (Throwable $$e) {
+                    $$msg = 'Firefly is not ready yet ('.get_class($$e).': '.substr($$e->getMessage(), 0, 160).').';
+                }
+                if ($$msg !== $$said) {
+                    fwrite(STDOUT, date('Y-m-d H:i:s').' '.$$msg.PHP_EOL);
+                    $$said = $$msg;
+                }
+            }
+            sleep(60);
+        }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        export APP_KEY="$$(cat /secrets/app_key)" DB_PASSWORD="$$(cat /secrets/db_password)"
+        exec php -r "$$TOKEN_HELPER"
+    volumes:
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/secrets:/secrets:ro
+      - ${FIREFLY_DATA:-/mnt/sec/apps/firefly}/import-bankstatement:/import
+    depends_on: [app]
+    networks: [firefly]
+    security_opt: [apparmor=unconfined, seccomp=unconfined]
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
 
   import-bankstatement:
     image: ghcr.io/therepos/firefly-import-bankstatement:latest
@@ -98,7 +223,7 @@ services:
     environment:
       TZ: ${TZ:-Asia/Singapore}
       FIREFLY_URL: http://app:8080
-      FIREFLY_TOKEN: ${FIREFLY_TOKEN:-}          # made in Firefly after the first sign-in; empty = import waits
+      FIREFLY_TOKEN: ${FIREFLY_TOKEN:-}          # leave empty: firefly-token makes one after you sign up
       INTERVAL_MINUTES: ${INTERVAL_MINUTES:-60}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}

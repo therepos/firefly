@@ -28,7 +28,7 @@ jobs:
           docker build -t import-bankstatement:test import-bankstatement   # the build runs the tests
           docker run --rm import-bankstatement:test import-bankstatement check | tee check.txt
           grep -q "PDF support: pdftotext" check.txt
-          grep -q "FIREFLY_TOKEN isn't set" check.txt
+          grep -q "Firefly: not connected yet" check.txt
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3

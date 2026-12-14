@@ -41,4 +41,13 @@ later. The folder, compose service and command use that name; the container and 
 
 A module in `readers/` with `NAME`, `ACCOUNT` (a key of `accounts` in `config.json`), `detect(path,
 text)` returning True for its own statements, and `parse(path, text)` returning the statement with its
-lines and opening and closing balances. Add a test with made-up lines in the bank's layout.
+lines and opening and closing balances. Add a test with made-up lines in the bank's layout, in plain
+and `pdftotext -layout` spacing (see `tests/test_readers.py`).
+
+- Tests and fixtures use made-up data only. Never commit a real statement, an extract of one, or a
+  real name, account number or transaction from one.
+- Plain PDF text loses which column an amount was in. Where the statement prints running balances,
+  solve the directions against them (`_common.solve_directions`) and check the statement's own totals.
+- Card and savings statements carry lines from the month before (and interest posted on the 1st of the
+  next month): date them with `_common.year_for`, never the statement's year alone.
+- Modules whose name starts with `_` are helpers, not readers.

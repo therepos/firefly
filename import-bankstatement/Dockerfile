@@ -12,6 +12,7 @@ COPY import_bankstatement/ import_bankstatement/
 COPY config.json ./
 COPY tests/ tests/
 RUN python -I tests/test_pipeline.py >/dev/null \
+ && python -I tests/test_readers.py >/dev/null \
  && rm -rf tests \
  && printf '#!/bin/sh\ncd /app && exec python -m import_bankstatement "$@"\n' > /usr/local/bin/import-bankstatement \
  && chmod +x /usr/local/bin/import-bankstatement

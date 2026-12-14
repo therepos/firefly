@@ -69,7 +69,8 @@ Every hour (`INTERVAL_MINUTES`) it looks in the statements folder:
   stay where you put them. Only `.pdf .csv .txt .tsv .xls .xlsx` are read.
 - Each statement is read by the reader for its bank. Its balances are checked before anything is
   added, and a file that doesn't add up is reported instead of imported.
-- Card bill payments and wallet top-ups become transfers between your own accounts, not spending.
+- Card bill payments, the monthly standing instruction to OCBC and wallet top-ups become transfers
+  between your own accounts, not spending.
 - Each line gets a category: first from how you categorised that merchant before in Firefly, then the
   merchant list, then keyword rules in `config.json`, then (only if you turn it on) an AI model.
   Anything still unknown is tagged `needs-review` in Firefly.
@@ -78,6 +79,11 @@ Every hour (`INTERVAL_MINUTES`) it looks in the statements folder:
 
 Accounts (created in Firefly on first use): POSB Savings, OCBC Savings, POSB Credit Card, GrabPay
 and PayLah wallets.
+
+Statements it reads today: the POSB Everyday Savings statement (DepositAccountStatement_*.pdf), the
+DBS/POSB credit card statement with the POSB Everyday Card (CreditCardsConsolidatedStatement_*.pdf) and
+the OCBC Statement Savings statement (Consolidated Statement-*.pdf). Other PDFs in the folder, such
+as a CPF Investment Scheme statement, are reported as not recognised and left alone.
 
 Categories: Food, Groceries, Retail, Apparel, Travel, Health, Subscriptions, Utilities, Household,
 Insurance, Entertainment, Education, Business, Loans, Tax, Other Expenses; income Salary, Interest,
@@ -114,6 +120,7 @@ Add a module to `import-bankstatement/import_bankstatement/readers/` with `NAME`
 ```sh
 cd import-bankstatement
 python3 -I tests/test_pipeline.py
+python3 -I tests/test_readers.py
 ```
 
 The image build runs the same tests. Pull requests build and test only; `main` publishes.

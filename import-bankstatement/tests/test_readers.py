@@ -1,0 +1,175 @@
+"""Reader tests on made-up statements (no real names, numbers or transactions).
+
+Each statement is checked twice: as plain PDF text (single spaces) and as `pdftotext -layout`
+text (amounts pushed into padded columns), since the readers must cope with either.
+"""
+import re
+import sys
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from import_bankstatement.importer import check_statement  # noqa: E402
+from import_bankstatement.readers import ReaderError, load_readers, pick_reader  # noqa: E402
+from import_bankstatement.readers._common import year_for  # noqa: E402
+
+TODAY = date(2027, 2, 15)
+
+POSB = """Page 1 of 2
+TEST PERSON
+As at 31 Jan 2027
+Details of Your POSB Everyday Savings Account Account No.: 000-00000-0
+DATE DETAILS OF TRANSACTIONS WITHDRAWAL($) DEPOSIT($) BALANCE($)
+Balance Brought Forward 1,000.00
+31 Dec Funds Transfer 10.00
+TOP-UP TO PAYLAH! :
+TF000000000000000001
+31 Dec Funds Transfer 15.00 1,005.00
+MAXED OUT FROM PAYLAH! : EXAMPLE FRIEND
+05 Jan Salary 2,000.00 3,005.00
+EXAMPLE EMPLOYER PTE LTD
+Balance Carried Forward 3,005.00
+PDS_TEST_0001
+Page 2 of 2
+DATE DETAILS OF TRANSACTIONS WITHDRAWAL($) DEPOSIT($) BALANCE($)
+Balance Brought Forward 3,005.00
+10 Jan Bill Payment 1,234.56
+DBSC-0000000000001234 : I-BANK
+10 Jan FAST Collection 100.00 1,670.44
+REF000000000001
+26 Jan Standing Instruction 200.00 1,470.44
+TO : OCBC-XX
+26 Jan Cash Deposit Machine 50.00
+0000000 ,EXAMPLE BRANCH
+,
+26 Jan Cash Withdrawal 50.00 1,470.44
+0000,EXAMPLE ATM
+31 Jan Interest Earned 0.05 1,470.49
+Balance Carried Forward 1,470.49
+Total 1,594.56 2,065.05
+PDS_TEST_0002
+"""
+
+CARD = """Credit Cards
+Statement of Account
+STATEMENT DATE CREDIT LIMIT MINIMUM PAYMENT PAYMENT DUE DATE
+23 Jan 2027 $10,000.00 $50.00 16 Feb 2027
+POSB everyday CARD NO.: 0000 0000 0000 0000
+PREVIOUS BALANCE 500.00
+26 DEC BILL PAYMENT - DBS INTERNET/WIRELESS 500.00 CR
+28 DEC EXAMPLE CAFE SINGAPORE SG 12.30
+02 JAN EXAMPLE SHOP KUALA LUMPUR MYS 30.00
+MALAYSIAN RINGGIT 95.00
+05 JAN EXAMPLE HOTEL SHANGHAI CHN 250.00
+YUAN RENMINBI 1325.50
+06 JAN Example Store SG 12.30 CR
+REF NO: 00000000000000000000001
+SUB-TOTAL: 280.00
+STATEMENT PRINTED ON 23 Jan 2027
+"""
+
+OCBC = """OCBC Bank
+STATEMENT OF ACCOUNT
+31 JAN 2027
+STATEMENT SAVINGS
+Account No. 000000000000
+Transaction Value
+Date Date Description Cheque Withdrawal Deposit Balance
+BALANCE B/F 1,000.00
+03 JAN 03 JAN LOAN PAYMENT 100.00 900.00
+00000000000000
+26 JAN 26 JAN IBG GIRO 200.00 1,100.00
+TEST PERSON
+SI FUNDS
+01 FEB 31 JAN INTEREST CREDIT 0.05 1,100.05
+BALANCE C/F 1,100.05
+Total Withdrawals/Deposits 100.00 200.05
+"""
+
+
+def layout(text):
+    """Roughly what `pdftotext -layout` gives: indented lines, amounts in padded columns."""
+    return "\n".join("    " + re.sub(r" (?=\$?\d[\d,]*\.\d\d\b)", " " * 12, l) for l in text.splitlines())
+
+
+def read(text, expect):
+    readers = load_readers()
+    r, why = pick_reader(readers, Path("statement.pdf"), text)
+    assert r is not None and r.NAME == expect, (expect, why)
+    st = r.parse(Path("statement.pdf"), text)
+    check_statement(st, today=TODAY)
+    return st
+
+
+def rows(st):
+    return [(t.date, t.direction, str(t.amount)) for t in st.txns]
+
+
+def test_year_for():
+    assert year_for("DEC", 1, 2027) == 2026
+    assert year_for("JAN", 12, 2026) == 2027
+    assert year_for("NOV", 10, 2026) == 2026
+    assert year_for("SEP", 10, 2026) == 2026
+
+
+def test_posb():
+    for text in (POSB, layout(POSB)):
+        st = read(text, "POSB Savings")
+        assert (st.opening_balance, st.closing_balance) == (Decimal("1000.00"), Decimal("1470.49"))
+        assert st.period == "2027-01", st.period
+        assert rows(st) == [
+            ("2026-12-31", "out", "10.00"), ("2026-12-31", "in", "15.00"), ("2027-01-05", "in", "2000.00"),
+            ("2027-01-10", "out", "1234.56"), ("2027-01-10", "out", "100.00"), ("2027-01-26", "out", "200.00"),
+            ("2027-01-26", "in", "50.00"), ("2027-01-26", "out", "50.00"), ("2027-01-31", "in", "0.05"),
+        ], rows(st)
+        d = [t.description for t in st.txns]
+        assert d[0] == "Funds Transfer · TOP-UP TO PAYLAH!", d[0]
+        assert "EXAMPLE EMPLOYER" in d[2] and "1234" in d[3] and "0000000000001234" not in d[3]
+        assert d[6] == "Cash Deposit Machine · EXAMPLE BRANCH", d[6]
+
+
+def test_posb_bad_total():
+    try:
+        read(POSB.replace("Total 1,594.56 2,065.05", "Total 1,594.56 2,065.06"), "POSB Savings")
+    except ReaderError:
+        return
+    raise AssertionError("a wrong Total line should stop the import")
+
+
+def test_card():
+    for text in (CARD, layout(CARD)):
+        st = read(text, "POSB Credit Card")
+        assert st.balance_kind == "card"
+        assert (st.opening_balance, st.closing_balance) == (Decimal("500.00"), Decimal("280.00"))
+        assert rows(st) == [
+            ("2026-12-26", "in", "500.00"), ("2026-12-28", "out", "12.30"), ("2027-01-02", "out", "30.00"),
+            ("2027-01-05", "out", "250.00"), ("2027-01-06", "in", "12.30"),
+        ], rows(st)
+        assert st.txns[2].foreign == "MALAYSIAN RINGGIT 95.00", st.txns[2].foreign
+        assert st.txns[3].foreign == "YUAN RENMINBI 1325.50", st.txns[3].foreign
+        assert "RINGGIT" not in st.txns[2].description and "REF" not in st.txns[4].description
+
+
+def test_ocbc():
+    for text in (OCBC, layout(OCBC)):
+        st = read(text, "OCBC Savings")
+        assert (st.opening_balance, st.closing_balance) == (Decimal("1000.00"), Decimal("1100.05"))
+        assert rows(st) == [("2027-01-03", "out", "100.00"), ("2027-01-26", "in", "200.00"),
+                            ("2027-01-31", "in", "0.05")], rows(st)
+        assert "SI FUNDS" in st.txns[1].description
+
+
+def test_wrong_reader_not_picked():
+    readers = load_readers()
+    r, _ = pick_reader(readers, Path("x.pdf"), "Some other bank\nBALANCE 1.00\n")
+    assert r is None
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+    print("reader tests passed")

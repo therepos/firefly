@@ -52,6 +52,31 @@ class Firefly:
                 return out
             page += 1
 
+    # -- currencies -------------------------------------------------------------
+    NAMES = {"SGD": ("Singapore dollar", "S$"), "USD": ("US dollar", "US$"),
+             "MYR": ("Malaysian ringgit", "RM")}
+
+    def ensure_currency(self, code, make_primary_if_empty=False):
+        """Fresh Firefly ships without SGD and with EUR as its main currency.
+        Add or turn on the currency, and on an empty Firefly make it the main one."""
+        found = None
+        for c in self._all("/currencies", limit=1000):
+            if c["attributes"]["code"] == code:
+                found = c
+                break
+        if found is None:
+            name, symbol = self.NAMES.get(code, (code, code))
+            self._req("POST", "/currencies", body={"code": code, "name": name, "symbol": symbol,
+                                                   "decimal_places": 2, "enabled": True})
+        elif not found["attributes"].get("enabled"):
+            self._req("POST", f"/currencies/{code}/enable")
+        if make_primary_if_empty:
+            primary = self._req("GET", "/currencies/primary").get("data", {}).get("attributes", {})
+            if primary.get("code") != code:
+                tx = self._req("GET", "/transactions", {"limit": 1})
+                if not tx.get("meta", {}).get("pagination", {}).get("total", 0):
+                    self._req("POST", f"/currencies/{code}/primary")
+
     # -- calls used by the importer --------------------------------------------
     def about(self):
         return self._req("GET", "/about")

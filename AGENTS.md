@@ -12,7 +12,9 @@ later. The folder, compose service and command use that name; the container and 
 ## Rules
 
 1. **Reinstallable from scratch.** Everything except data and secrets is in this repo. Data lives
-   under `FIREFLY_DATA`; secrets are stack environment variables and are never committed.
+   under `FIREFLY_DATA`. The stack needs no variables: `init` makes the secrets as files in
+   `FIREFLY_DATA/secrets` on first start, and `firefly-token` writes the import's Firefly token
+   to `FIREFLY_DATA/import-bankstatement/firefly-token`. Secrets are never committed.
 2. **Nothing personal in the repo.** It is public. No account numbers, statements, merchant history
    or tokens. Tests use made-up data.
 3. **Never lose or double a transaction.** Balances are checked before importing; every split has an

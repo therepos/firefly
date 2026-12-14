@@ -104,6 +104,40 @@ def external_ids(txns):
     return ids
 
 
+TOKEN_FILE = "firefly-token"        # written by the stack's firefly-token helper
+REJECTED_FILE = "firefly-token.rejected"
+NO_TOKEN = ("Firefly isn't connected yet. Open Firefly and create your account; the import connects "
+            "by itself a few minutes later")
+
+
+def firefly_token(env):
+    """The Firefly access token: FIREFLY_TOKEN if set, else the one the stack's helper made.
+
+    The helper (service firefly-token in docker-compose.yml) makes a personal access token for the
+    first Firefly user once that user exists, and writes it to the data folder.
+    """
+    token = env.get("FIREFLY_TOKEN", "").strip()
+    if token:
+        return token
+    if (Path(env.get("DATA_DIR", "/data")) / REJECTED_FILE).exists():
+        return ""
+    try:
+        return (Path(env.get("DATA_DIR", "/data")) / TOKEN_FILE).read_text().strip()
+    except OSError:
+        return ""
+
+
+def token_rejected(env):
+    """Ask the helper for a new token. True if it can make one (the token came from its file)."""
+    if env.get("FIREFLY_TOKEN", "").strip():
+        return False
+    try:
+        (Path(env.get("DATA_DIR", "/data")) / REJECTED_FILE).write_text("rejected\n")
+        return True
+    except OSError:
+        return False
+
+
 class Importer:
     def __init__(self, cfg, env, dry_run=False, today=None):
         self.cfg = cfg
@@ -116,17 +150,24 @@ class Importer:
         self.xfer = TransferRules(cfg)
         self.ff = None
         self.acct_ids = {}
+        self.currencies = set()
 
     # ---------------------------------------------------------------- setup --
     def readers_signature(self):
         return ",".join(sorted(f"{r.__name__}" for r in self.readers))
 
     def connect(self):
-        token = self.env.get("FIREFLY_TOKEN", "").strip()
+        token = firefly_token(self.env)
         if not token:
             return False
         self.ff = Firefly(self.env.get("FIREFLY_URL") or self.cfg["firefly_url"], token)
         return True
+
+    def currency(self, code, primary=False):
+        if self.dry or not code or code in self.currencies:
+            return
+        self.ff.ensure_currency(code, make_primary_if_empty=primary)
+        self.currencies.add(code)
 
     def account_id(self, key):
         if key in self.acct_ids:
@@ -138,6 +179,7 @@ class Importer:
         if not getattr(self, "_existing", None):
             self._existing = {a["attributes"]["name"]: a["id"] for a in self.ff.accounts()}
         if spec["name"] not in self._existing:
+            self.currency(spec.get("currency", "SGD"), primary=True)
             acc = self.ff.create_account(spec["name"], spec.get("role", "defaultAsset"),
                                          spec.get("currency", "SGD"), spec.get("extra"))
             self._existing[spec["name"]] = acc["id"]
@@ -183,7 +225,7 @@ class Importer:
                 self.state.data["notices"]["no_token"] = now
                 self.state.save()
                 res.problems.append((f"{len(new)} statement file(s)",
-                                     "the Firefly access token isn't set up yet (FIREFLY_TOKEN in the stack's environment variables)"))
+                                     NO_TOKEN))
             return res
         clf = None
         for p, h in new:
@@ -275,6 +317,7 @@ class Importer:
                 if other:
                     pending_transfers.append({"from": src, "to": dst, "amount": str(t.amount), "date": t.date})
                 continue
+            self.currency(split.get("currency_code"))
             if self.ff.find_external_id(ext):
                 skipped += 1
                 continue

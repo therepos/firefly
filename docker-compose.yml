@@ -1,6 +1,6 @@
 # Firefly III with its own bank statement import. Deploy as a Portainer stack from this repo
 # (Repository: https://github.com/therepos/firefly, Compose path: docker-compose.yml), or run
-# `docker compose up -d`. Nothing needs to be filled in: every setting is optional (see .env.example).
+# `docker compose up -d`. Nothing needs to be filled in: every setting is optional (see firefly.env).
 #
 # - init        Runs once at each start. Makes the stack's secrets on the very first start and keeps
 #               them in FIREFLY_DATA/secrets (back that folder up with the data; never share it).

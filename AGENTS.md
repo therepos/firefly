@@ -28,7 +28,7 @@ later. The folder, compose service and command use that name; the container and 
 | Path | What |
 |---|---|
 | `docker-compose.yml` | The whole stack: Firefly, MariaDB, cron, `import-bankstatement` |
-| `.env.example` | Every setting, with hints |
+| `firefly.env` | Every setting, with hints |
 | `import-bankstatement/Dockerfile` | `import-bankstatement` image; the build runs the tests |
 | `import-bankstatement/config.json` | Built-in accounts, transfer rules, categories, keyword rules |
 | `import-bankstatement/import_bankstatement/importer.py` | One run: find new files, read, check, classify, add |

@@ -27,7 +27,7 @@ Portainer: **Stacks → Add stack → Repository**
 - URL: `https://github.com/therepos/firefly` (public, no sign-in needed)
 - Reference: `refs/heads/main`
 - Compose path: `docker-compose.yml`
-- Environment variables: none needed. Optional ones are in [`.env.example`](.env.example).
+- Environment variables: none needed. Optional ones are in [`firefly.env`](firefly.env).
 
 Or any machine with Docker:
 

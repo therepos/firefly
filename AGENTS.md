@@ -81,7 +81,7 @@ later. The folder, compose service and command use that name; the container and 
 | `import-bankstatement/import_bankstatement/transfers.py` | Card payments and wallet top-ups as transfers |
 | `import-bankstatement/import_bankstatement/service.py` | The container loop and Telegram messages |
 | `import-bankstatement/tests/` | Tests, run in the image build and in CI |
-| `.github/workflows/docker.yml` | Checks the compose file, builds, tests; publishes on `main` |
+| `.github/workflows/ci-build.yml` | Checks the compose file, builds, tests; publishes on `main` |
 
 ## A reader
 

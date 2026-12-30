@@ -1,4 +1,4 @@
-# Bank statement import for Firefly III. Built by .github/workflows/docker.yml
+# Bank statement import for Firefly III. Built by .github/workflows/ci-build.yml
 # into ghcr.io/therepos/firefly-import-bankstatement; run from the repo's docker-compose.yml.
 FROM python:3.12-slim
 

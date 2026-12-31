@@ -1,0 +1,22 @@
+# Deletes branches already merged into main. The steps live in therepos/.github.
+name: Clean up merged branches
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only list what would be deleted, delete nothing"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  cleanup:
+    uses: therepos/.github/.github/workflows/ci-cleanup.yml@main
+    with:
+      dry_run: ${{ inputs.dry_run || false }}

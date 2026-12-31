@@ -1,7 +1,7 @@
 # Notes for anyone changing this repo
 
-For people and coding agents. The README covers using and deploying it; this file covers how it is
-built and the rules it follows.
+For people and coding agents. The README is the owner's recall notes; this file covers how the stack is
+built, deployed and tested, and the rules it follows.
 
 <!-- BEGIN shared: only edit in therepos/.github -->
 ## Shared rules
@@ -97,3 +97,15 @@ and `pdftotext -layout` spacing (see `tests/test_readers.py`).
 - Card and savings statements carry lines from the month before (and interest posted on the 1st of the
   next month): date them with `_common.year_for`, never the statement's year alone.
 - Modules whose name starts with `_` are helpers, not readers.
+
+## Develop
+
+```sh
+cd import-bankstatement
+python3 -I tests/test_pipeline.py
+python3 -I tests/test_readers.py
+```
+
+The image build runs the same tests. Pull requests build and test only; `main` publishes.
+
+Firefly's own Data Importer is left out: it can't reach Singapore banks, and statements replace it.

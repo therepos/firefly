@@ -90,6 +90,41 @@ BALANCE C/F 1,100.05
 Total Withdrawals/Deposits 100.00 200.05
 """
 
+# What `pdftotext -layout` really printed for a made-up statement in POSB's layout: every page
+# repeats the heading, each time padded with a different number of spaces.
+POSB_PDFTOTEXT = """                                                                                         Page 1 of 3
+TEST PERSON
+1 EXAMPLE ROAD
+                                                                     As at 31 Oct 2026
+Details of Your POSB Everyday Savings Account          Account No.: 000-00000-0
+DATE            DETAILS OF TRANSACTIONS         WITHDRAWAL($)        DEPOSIT($)           BALANCE($)
+                Balance Brought Forward                                                      5,000.00
+02 Oct          Funds Transfer                          10.00                                4,990.00
+                TOP-UP TO PAYLAH! :
+05 Oct          Salary                                                  3,000.00              7,990.00
+                EXAMPLE EMPLOYER PTE LTD
+                Balance Carried Forward                                                       7,990.00
+PDS_TEST_0001
+\f                                                                                     Page 2 of 3
+Details of Your POSB Everyday Savings Account      Account No.: 000-00000-0
+DATE            DETAILS OF TRANSACTIONS          WITHDRAWAL($)         DEPOSIT($)     BALANCE($)
+                Balance Brought Forward                                                  7,990.00
+26 Oct          Standing Instruction                     200.00
+                TO : OCBC-XX
+26 Oct          Bill Payment                            1,500.00                          6,290.00
+                DBSC-0000000000001234 : I-BANK
+31 Oct          Interest Earned                                               0.10        6,290.10
+                Balance Carried Forward                                                   6,290.10
+PDS_TEST_0001
+\f                                                                                    Page 3 of 3
+Details of Your POSB Everyday Savings Account     Account No.: 000-00000-0
+DATE            DETAILS OF TRANSACTIONS         WITHDRAWAL($)         DEPOSIT($)     BALANCE($)
+                Balance Brought Forward                                                 6,290.10
+                Total                                  1,710.00          3,000.10
+                Balance Carried Forward                                                  6,290.10
+PDS_TEST_0001
+"""
+
 
 def layout(text):
     """Roughly what `pdftotext -layout` gives: indented lines, amounts in padded columns."""
@@ -156,6 +191,17 @@ def test_posb_pages_padded_differently():
     assert text != POSB
     for t in (text, layout(text)):
         read(t, "POSB Savings")
+
+
+def test_posb_pdftotext_layout():
+    gaps = {len(l.split("Account No.")[0]) for l in POSB_PDFTOTEXT.splitlines() if l.startswith("Details of")}
+    assert len(gaps) == 3, gaps                       # the same heading, padded three ways
+    st = read(POSB_PDFTOTEXT, "POSB Savings")
+    assert (st.opening_balance, st.closing_balance) == (Decimal("5000.00"), Decimal("6290.10"))
+    assert rows(st) == [("2026-10-02", "out", "10.00"), ("2026-10-05", "in", "3000.00"),
+                        ("2026-10-26", "out", "200.00"), ("2026-10-26", "out", "1500.00"),
+                        ("2026-10-31", "in", "0.10")], rows(st)
+    assert st.txns[2].description == "Standing Instruction · TO : OCBC-XX", st.txns[2].description
 
 
 def test_posb_two_accounts_refused():

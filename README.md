@@ -69,13 +69,14 @@ docker exec firefly3-import-bankstatement import-bankstatement
 └── run
 ```
 
-- **check** - what it can see: readers, folder, Firefly, Telegram.
+- **check** - what it can see: readers, folder, Firefly, Telegram, and each balance against its latest statement.
 - **dry-run** - prints what the next run would add and changes nothing.
 - **run** - imports now instead of waiting for the hour.
 
 - **Review** - a line it cannot place is tagged `needs-review` in Firefly; everything it adds is tagged `import-bankstatement`.
 - **Refused** - a statement whose balances do not add up, or from an unknown bank, is reported and not imported.
 - **Opening balance** - each account starts at its earliest statement's balance. One you set yourself in Firefly is left alone.
+- **Balances** - after each import, an account that differs from its latest statement is reported with the gap.
 - **Telegram** - set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for a message after each import.
 - **AI guess** - off unless `AI_GUESS=on`; it sends only the line's text, amount and the category names.
 

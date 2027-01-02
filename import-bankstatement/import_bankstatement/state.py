@@ -13,7 +13,7 @@ class State:
             self.data = {}
         self.data.setdefault("files", {})        # sha256 -> {name, reader, added, skipped, at}
         self.data.setdefault("unknown", {})      # sha256 -> {name, reason, at}  (reported once)
-        self.data.setdefault("transfers", [])    # [{from, to, amount, date, id}]
+        self.data.setdefault("transfers", [])    # [{from, to, amount, date, seen, id, pair}], see transfers.py
         self.data.setdefault("notices", {})
 
     def save(self):

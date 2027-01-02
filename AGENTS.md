@@ -101,7 +101,7 @@ prefix (`FIREFLY_DATA`, `FIREFLY_PORT`), and the token file keeps its name `fire
 | `import-bankstatement/import_bankstatement/importer.py` | One run: find new files, read, check, classify, add |
 | `import-bankstatement/import_bankstatement/readers/` | One module per bank statement format |
 | `import-bankstatement/import_bankstatement/classify.py` | Learned from Firefly → merchant list → keywords → AI |
-| `import-bankstatement/import_bankstatement/transfers.py` | Card payments and wallet top-ups as transfers |
+| `import-bankstatement/import_bankstatement/transfers.py` | Card payments and wallet top-ups as transfers, paired once |
 | `import-bankstatement/import_bankstatement/opening.py` | Each account's opening balance from its earliest statement |
 | `import-bankstatement/import_bankstatement/service.py` | The container loop and Telegram messages |
 | `import-bankstatement/tests/` | Tests, run in the image build and in CI |
@@ -133,7 +133,8 @@ and `pdftotext -layout` spacing (see `tests/test_readers.py`).
 `opening.py` sets each statement account's opening balance in Firefly on every run, so installs that
 imported before it are corrected without reinstalling or re-adding lines. Each imported file's opening
 balance, period, earliest line and transfer lines are kept in `state.json` (`files.<sha>.statement`;
-older files are read once more to fill it in).
+older files are read once more to fill it in). A transfer counts as shown on an account's statements when
+it was added from, or paired with, one of its lines.
 
 - The earliest statement by period wins, whatever the file names; an older one added later moves it back.
 - The date is the day before the earliest statement's month, or before the earliest line on any of the
@@ -143,6 +144,24 @@ older files are read once more to fill it in).
   on none of them, are already in its opening balance: their effect is taken off and the date moves before them.
 - Only an opening balance that is missing, or the one the import set itself (`state.json` `opening`), is
   changed. Wallets have no statements and are left alone.
+
+## Transfers
+
+A transfer goes into Firefly once, from the first of its two lines seen (`transfers.py`). Each recorded
+transfer in `state.json` says which statement it was added from (`seen`), its line's `external_id` and the
+other side's line once paired (`pair`).
+
+- A line pairs only with a transfer recorded from the other account's statement: same ends and amount, within
+  `transfer_match_days`, one to one. Two lines from one account's statements are never the same transfer.
+- A repeat of the same line (an overlapping statement) has the same `external_id`: that, not the pairing, stops it.
+- Wallets have no statement, so their top-ups never pair.
+- Imports before this paired any equal transfer within 5 days, so equal top-ups a few days apart were dropped.
+  `Importer.repair` runs once (`state.json` `pairs`): it re-reads every imported file, tells the added lines from
+  the old records and Firefly's `external_id`s, pairs again and adds each transfer with no line in Firefly.
+  It never changes or deletes a transaction, and a line the records say was added is not added again.
+- After a run that changed something, each statement account's balance in Firefly on its latest statement's last
+  line date is compared with that statement's closing balance (a card's negative). A transfer whose two sides fall
+  either side of that day is allowed for. A difference is reported; `check` prints the comparison.
 
 ## Develop
 

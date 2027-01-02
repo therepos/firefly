@@ -73,6 +73,8 @@ class Service:
             self.tell(text)
         else:
             log("Nothing new.")
+        for line in res.log:
+            log(line)
         return None
 
 

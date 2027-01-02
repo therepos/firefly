@@ -1,16 +1,16 @@
 ## Usage
 
-Firefly III for personal finance on the Docker VM, with bank statements imported from a folder.
+Firefly III for personal finance on the Docker VM, with bank statements imported from a folder. The app is the official one, unchanged.
 
 ## Structure
 
 ```
-firefly
+firefly3-mod
 ├── .github
 │   └── workflows
 ├── AGENTS.md
 ├── docker-compose.yml
-├── firefly.env
+├── firefly3.env
 └── import-bankstatement
     ├── config.json
     ├── import_bankstatement
@@ -19,8 +19,8 @@ firefly
 ```
 
 - **workflows** - a change on `main` publishes the import image.
-- **docker-compose.yml** - the whole stack, deployed as a Portainer stack from this repo. It needs no variables.
-- **firefly.env** - the optional settings: Telegram messages, mail, AI guess, folders and port.
+- **docker-compose.yml** - the whole stack, installed by setup-firefly3 from therepos/proxmox. It needs no variables.
+- **firefly3.env** - the optional settings: Telegram messages, mail, AI guess, folders and port.
 - **import-bankstatement** - reads new statements every hour, sorts each line into a category and adds it to Firefly.
   - **config.json** - built-in accounts, categories and rules.
   - **readers** - one per statement it knows: POSB savings, POSB credit card, OCBC savings.
@@ -28,33 +28,33 @@ firefly
 ## Containers
 
 ```
-firefly
-├── firefly
-├── firefly-db
-├── firefly-cron
-├── firefly-init
-├── firefly-token
-└── firefly-import-bankstatement
+firefly3
+├── firefly3
+├── firefly3-db
+├── firefly3-cron
+├── firefly3-init
+├── firefly3-token
+└── firefly3-import-bankstatement
 ```
 
-- **firefly** - the app, at `http://<host-ip>:3033`. The first account registered is the owner.
-- **firefly-db** - the database, updated by hand. Watchtower updates the app, the token and the import.
-- **firefly-token** - gives the import its access, shown as `import-bankstatement` under Options > Profile > OAuth: leave it.
+- **firefly3** - the app, at `http://<host-ip>:3033`. The first account registered is the owner.
+- **firefly3-db** - the database, updated by hand. Watchtower updates the app, the token and the import.
+- **firefly3-token** - gives the import its access, shown as `import-bankstatement` under Options > Profile > OAuth: leave it.
 
 ## Data
 
 ```
-/mnt/sec/apps/firefly
+/mnt/sec/apps/firefly3
 ├── secrets
 ├── db
 ├── upload
 └── import-bankstatement
     ├── merchants.json
     └── config.json
-/mnt/sec/media/shared/@apphub/firefly/statements
+/mnt/sec/media/shared/@apphub/firefly3/statements
 ```
 
-- **firefly** - back up this whole folder; everything else is rebuilt from this repo.
+- **firefly3** - back up this whole folder; everything else is rebuilt from this repo.
 - **secrets** - keys made on the first start and kept across reinstalls. Lose them and the database cannot be opened.
 - **merchants.json** - your own shop-to-category list: drop it in the statements folder once and it is copied here.
 - **config.json** - optional, your own copy: it replaces the built-in one.
@@ -63,7 +63,7 @@ firefly
 ## Import
 
 ```
-docker exec firefly-import-bankstatement import-bankstatement
+docker exec firefly3-import-bankstatement import-bankstatement
 ├── check
 ├── dry-run
 └── run

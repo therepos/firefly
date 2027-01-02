@@ -63,16 +63,25 @@ These apply in every therepos repo. This repo's own rules, outside this section,
 
 ## Naming
 
+The app is the official Firefly III, unchanged; what this repo adds are tools around it. So the repo is
+`firefly3-mod` (the owner's `<upstream>-mod` rule, as `immich-mod`) and everything else says `firefly3`, the
+upstream name: the stack, the app container `firefly3`, the other containers (`firefly3-db`, `firefly3-cron`,
+`firefly3-init`, `firefly3-token`), `firefly3.env`, the data folder `/mnt/sec/apps/firefly3` and the installer
+`setup-firefly3.sh` in therepos/proxmox. Never plain `firefly`, which reads as an app of our own.
+
 Tools are named `<function>-<doc type>`: `import-bankstatement` today, more `import-<doc type>` tools
-later. The folder, compose service and command use that name; the container and image add a
-`firefly-` prefix (`firefly-import-bankstatement`); the Python package uses underscores.
+later. The folder, compose service and command use that name; the container and image add the `firefly3-`
+prefix (`firefly3-import-bankstatement`, `ghcr.io/therepos/firefly3-import-bankstatement`), one image per tool
+rather than one `firefly3-mod` image; the Python package uses underscores. Settings keep the `FIREFLY_`
+prefix (`FIREFLY_DATA`, `FIREFLY_PORT`), and the token file keeps its name `firefly-token`.
 
 ## Rules
 
 1. **Reinstallable from scratch.** Everything except data and secrets is in this repo. Data lives
    under `FIREFLY_DATA`. The stack needs no variables: `init` makes the secrets as files in
-   `FIREFLY_DATA/secrets` on first start, and `firefly-token` writes the import's Firefly token
-   to `FIREFLY_DATA/import-bankstatement/firefly-token`. Secrets are never committed.
+   `FIREFLY_DATA/secrets` on first start, and `firefly3-token` writes the import's Firefly token
+   to `FIREFLY_DATA/import-bankstatement/firefly-token`. Secrets are never committed. `init` starts
+   nothing on a database that has no secrets of this stack (another Firefly III in the same folder).
 2. **Nothing personal in the repo.** It is public. No account numbers, statements, merchant history
    or tokens. Tests use made-up data.
 3. **Never lose or double a transaction.** Balances are checked before importing; every split has an
@@ -86,7 +95,7 @@ later. The folder, compose service and command use that name; the container and 
 | Path | What |
 |---|---|
 | `docker-compose.yml` | The whole stack: Firefly, MariaDB, cron, `import-bankstatement` |
-| `firefly.env` | Every setting, with hints |
+| `firefly3.env` | Every setting, with hints |
 | `import-bankstatement/Dockerfile` | `import-bankstatement` image; the build runs the tests |
 | `import-bankstatement/config.json` | Built-in accounts, transfer rules, categories, keyword rules |
 | `import-bankstatement/import_bankstatement/importer.py` | One run: find new files, read, check, classify, add |

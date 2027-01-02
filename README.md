@@ -37,7 +37,7 @@ firefly3
 └── firefly3-import-bankstatement
 ```
 
-- **firefly3** - the app, at `http://<host-ip>:3033`. The first account registered is the owner.
+- **firefly3** - the app, at `http://<host-ip>:3600`. The first account registered is the owner.
 - **firefly3-db** - the database, updated by hand. Watchtower updates the app, the token and the import.
 - **firefly3-token** - gives the import its access, shown as `import-bankstatement` under Options > Profile > OAuth: leave it.
 

@@ -5,7 +5,7 @@
 #
 # - init        Runs once at each start. Makes the stack's secrets on the very first start and keeps
 #               them in FIREFLY_DATA/secrets (back that folder up with the data; never share it).
-# - app         Firefly III itself, on port FIREFLY_PORT (3033 unless set).
+# - app         Firefly III itself, on port FIREFLY_PORT (3600 unless set).
 # - db          MariaDB. Data in FIREFLY_DATA/db.
 # - cron        Calls Firefly's daily jobs (recurring transactions, bills) at 03:00 Singapore time.
 # - token
@@ -85,7 +85,7 @@ services:
       - ${FIREFLY_DATA:-/mnt/sec/apps/firefly3}/upload:/var/www/html/storage/upload
       - ${FIREFLY_DATA:-/mnt/sec/apps/firefly3}/secrets:/secrets:ro
     ports:
-      - "${FIREFLY_PORT:-3033}:8080"
+      - "${FIREFLY_PORT:-3600}:8080"
     depends_on:
       init:
         condition: service_completed_successfully

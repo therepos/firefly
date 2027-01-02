@@ -1,4 +1,7 @@
 """Offline tests: fake reader + fake Firefly; touches nothing real."""
+import contextlib
+import copy
+import io
 import json
 import os
 import shutil
@@ -90,6 +93,9 @@ class FakeFF:
                 total += Decimal(t["amount"])
         return total
 
+    def balance_on(self, aid, day):
+        return self.balance({i: n for n, i in self.accts.items()}[aid], day)
+
     def find_external_id(self, ext):
         return [t for t in self.txns if t["external_id"] == ext]
 
@@ -159,7 +165,7 @@ def test_all():
 
         # 2. dry run posts nothing
         r = make_importer(cfg, ff, rds, dry=True).run()
-        assert not ff.txns and len(r.dry) == 7, len(r.dry)
+        assert not ff.txns and len(r.dry) == 6, len(r.dry)   # the card payment shows once, as in the real run
 
         # 3. real run
         r = make_importer(cfg, ff, rds).run()
@@ -571,10 +577,263 @@ def test_signature_follows_reader_code():
         shutil.rmtree(tmp)
 
 
+def _statement(marker, period, opening, lines, kind="asset"):
+    """A made-up statement in the fake readers' format; the closing balance is worked out."""
+    bal = Decimal(opening)
+    rows = []
+    for d, desc, amt, direction in lines:
+        sign = 1 if (direction == "in") == (kind == "asset") else -1
+        bal += sign * Decimal(amt)
+        rows.append(f"{d},{desc},{amt},{direction}")
+    return f"{marker}\nPERIOD,{period}\nOPEN,{opening}\n" + "\n".join(rows) + f"\nCLOSE,{bal:.2f}\n"
+
+
+# Made-up statements. Two equal card payments a few days apart, seen on both statements; equal
+# PayLah top-ups on the same day, a few days apart, and either side of the month end.
+SAV_NOV = _statement("POSBTEST", "2026-11", "1000.00", [
+    ("2026-11-03", "POSB EVERYDAY CARD PAYMENT", "100.00", "out"),
+    ("2026-11-06", "POSB EVERYDAY CARD PAYMENT", "100.00", "out"),
+    ("2026-11-10", "TOP-UP TO PAYLAH! : 1", "20.00", "out"),
+    ("2026-11-10", "TOP-UP TO PAYLAH! : 1", "20.00", "out"),
+    ("2026-11-14", "TOP-UP TO PAYLAH! : 1", "20.00", "out"),
+    ("2026-11-28", "SALARY ACME PTE LTD", "2000.00", "in"),
+    ("2026-11-30", "TOP-UP TO PAYLAH! : 1", "15.00", "out")])
+SAV_DEC = _statement("POSBTEST", "2026-12", "2725.00", [
+    ("2026-12-02", "TOP-UP TO PAYLAH! : 1", "15.00", "out"),
+    ("2026-12-05", "NTUC FAIRPRICE", "30.00", "out")])
+CARD_NOV = _statement("CARDTEST", "2026-11", "250.00", [
+    ("2026-11-02", "GRAB RIDE", "50.00", "out"),
+    ("2026-11-04", "PAYMENT - THANK YOU", "100.00", "in"),
+    ("2026-11-07", "PAYMENT - THANK YOU", "100.00", "in"),
+    ("2026-11-12", "NTUC FAIRPRICE", "40.00", "out")], kind="card")
+
+
+def _pair_setup():
+    tmp = Path(tempfile.mkdtemp())
+    cfg = setup(tmp)
+    rds = [fake_reader("POSB Savings (test)", "posb_savings", "POSBTEST"),
+           fake_reader("POSB Card (test)", "posb_credit_card", "CARDTEST", kind="card")]
+    return tmp, cfg, rds
+
+
+def _transfers(ff):
+    return sorted((t["date"], t["amount"], t["description"]) for t in ff.txns if t["type"] == "transfer")
+
+
+WANT_TRANSFERS = [("2026-11-04", "100.00", "PAYMENT - THANK YOU"), ("2026-11-07", "100.00", "PAYMENT - THANK YOU"),
+                  ("2026-11-10", "20.00", "TOP-UP TO PAYLAH! : 1"), ("2026-11-10", "20.00", "TOP-UP TO PAYLAH! : 1"),
+                  ("2026-11-14", "20.00", "TOP-UP TO PAYLAH! : 1"), ("2026-11-30", "15.00", "TOP-UP TO PAYLAH! : 1"),
+                  ("2026-12-02", "15.00", "TOP-UP TO PAYLAH! : 1")]
+
+
+def _balances_right(ff):
+    assert ff.balance("POSB Savings", "2026-11-30") == Decimal("2725.00"), ff.balance("POSB Savings", "2026-11-30")
+    assert ff.balance("POSB Savings") == Decimal("2680.00"), ff.balance("POSB Savings")
+    assert ff.balance("POSB Credit Card") == Decimal("-140.00"), ff.balance("POSB Credit Card")
+    assert ff.balance("PayLah Wallet") == Decimal("90.00"), ff.balance("PayLah Wallet")
+
+
+def test_transfer_pairs():
+    """A transfer pairs only with the other account's side, one to one; equal top-ups all go in."""
+    tmp, cfg, rds = _pair_setup()
+    try:
+        ff = FakeFF()
+        folder = tmp / "in"
+        # Out of order: December savings first, then the card, then November savings.
+        (folder / "1.csv").write_text(SAV_DEC)
+        assert make_importer(cfg, ff, rds).run().balances == []
+        (folder / "2.csv").write_text(CARD_NOV)
+        make_importer(cfg, ff, rds).run()
+        (folder / "3.csv").write_text(SAV_NOV)
+        r = make_importer(cfg, ff, rds).run()
+        s = r.summary()
+        # Card payments: 2 on each side, 2 transfers. The savings side came last, so the card's
+        # lines are the ones in Firefly (dated when the card got the money). Top-ups: all 5.
+        assert _transfers(ff) == WANT_TRANSFERS, _transfers(ff)
+        _balances_right(ff)
+        assert r.balances == [] and "latest statement ends at" not in s, s
+        assert any("Balances match" in l for l in r.log), r.log
+        state = json.loads((tmp / "state.json").read_text())
+        paired = [t for t in state["transfers"] if t.get("pair")]
+        assert len(paired) == 2 and {t["seen"] for t in paired} == {"posb_credit_card"}, state["transfers"]
+        assert state["pairs"] == imp_mod.PAIRS
+
+        # Nothing new: quiet. A re-download of the same statement adds nothing (same external_ids).
+        assert make_importer(cfg, ff, rds).run().summary() == ""
+        (folder / "3 (1).csv").write_text(SAV_NOV + "\n")
+        (folder / "2 (1).csv").write_text(CARD_NOV + "\n")
+        n = len(ff.txns)
+        r = make_importer(cfg, ff, rds).run()
+        assert len(ff.txns) == n and "0 added" in r.summary() and "latest statement ends at" not in r.summary(), r.summary()
+
+        # Dry run of the same from scratch shows the same transfers.
+        tmp2, cfg2, _ = _pair_setup()
+        for name, text in (("1.csv", SAV_DEC), ("2.csv", CARD_NOV), ("3.csv", SAV_NOV)):
+            (tmp2 / "in" / name).write_text(text)
+        r = make_importer(cfg2, FakeFF(), rds, dry=True).run()
+        assert sum(sp["type"] == "transfer" for _, sp in r.dry) == 7, r.dry
+        shutil.rmtree(tmp2)
+    finally:
+        shutil.rmtree(tmp)
+
+
+def _old_pair(self, lines, records):
+    """How imports before pairing chose: any transfer with the same ends and amount within the
+    window, even from the same account's statement, and any number of times."""
+    seen = list(records)
+    out = {}
+    for i, l in enumerate(lines):
+        for r in seen:
+            if (r["from"], r["to"], Decimal(r["amount"])) == (l["from"], l["to"], Decimal(l["amount"])) and \
+                    abs((date.fromisoformat(r["date"]) - date.fromisoformat(l["date"])).days) <= self.window:
+                out[i] = dict(r)      # a copy: nothing is marked paired
+                break
+        else:
+            seen.append(l)
+    return out
+
+
+def _old_install(tmp, cfg, rds, ff):
+    """Import the three statements as the version before pairing did, and leave its state file."""
+    real = imp_mod.TransferRules.pair
+    imp_mod.TransferRules.pair = _old_pair
+    try:
+        for name, text in (("1.csv", SAV_DEC), ("2.csv", CARD_NOV), ("3.csv", SAV_NOV)):
+            (tmp / "in" / name).write_text(text)
+            make_importer(cfg, ff, rds).run()
+    finally:
+        imp_mod.TransferRules.pair = real
+    state = json.loads((tmp / "state.json").read_text())
+    state.pop("pairs")
+    state["transfers"] = [{k: t[k] for k in ("from", "to", "amount", "date")} for t in state["transfers"]]
+    for rec in state["files"].values():
+        info = rec["statement"]
+        for k in ("v", "closing", "last"):
+            info.pop(k)
+        info["transfers"] = [l[:4] for l in info["transfers"]]
+    (tmp / "state.json").write_text(json.dumps(state))
+
+
+def test_transfer_repair():
+    """An install that dropped equal top-ups gets exactly those lines on its next run, once."""
+    tmp, cfg, rds = _pair_setup()
+    try:
+        ff = FakeFF()
+        _old_install(tmp, cfg, rds, ff)
+        # The old way: one card payment and three top-ups were taken for repeats.
+        assert len(_transfers(ff)) == 3, _transfers(ff)
+        assert ff.balance("POSB Savings") != Decimal("2680.00")
+        opening_before = dict(ff.openings)
+        ff.txns[0]["category_name"] = "Retail"            # an edit you made in Firefly stays as it is
+        before = [dict(t) for t in ff.txns]
+        saved_ff, saved_state = copy.deepcopy(ff), (tmp / "state.json").read_text()
+
+        r = make_importer(cfg, ff, rds).run()
+        s = r.summary()
+        assert ff.txns[:len(before)] == before                # nothing there changed
+        assert _transfers(ff) == WANT_TRANSFERS, _transfers(ff)
+        assert len(r.repaired) == 4 and "Added 4 transfers that earlier imports left out" in s, s
+        _balances_right(ff)
+        assert ff.openings == opening_before, (ff.openings, opening_before)
+        assert r.balances == [] and "latest statement ends at" not in s, s
+        n = len(ff.txns)
+        assert make_importer(cfg, ff, rds).run().summary() == "" and len(ff.txns) == n     # once
+        state = json.loads((tmp / "state.json").read_text())
+        state.pop("pairs")                                     # even run again, it adds nothing
+        (tmp / "state.json").write_text(json.dumps(state))
+        assert make_importer(cfg, ff, rds).run().summary() == "" and len(ff.txns) == n
+
+        # A transfer you deleted in Firefly isn't added back; the balance check says it's missing.
+        ff = copy.deepcopy(saved_ff)
+        (tmp / "state.json").write_text(saved_state)
+        gone = [t for t in ff.txns if t["type"] == "transfer" and t["date"] == "2026-12-02"]
+        ff.txns.remove(gone[0])
+        r = make_importer(cfg, ff, rds).run()
+        assert len(r.repaired) == 4 and not [t for t in ff.txns if t["date"] == "2026-12-02"], r.summary()
+        assert [b[0] for b in r.balances] == ["POSB Savings"] and "15.00 apart" in r.summary(), r.summary()
+
+        # Cut short after the first added line: the next run adds only the rest.
+        ff = copy.deepcopy(saved_ff)
+        (tmp / "state.json").write_text(saved_state)
+        real_store = ff.store_transaction
+        calls = []
+
+        def store(split, apply_rules=True):
+            if len(calls) == 1:
+                raise FireflyError("down")
+            calls.append(split)
+            return real_store(split, apply_rules)
+        ff.store_transaction = store
+        try:
+            make_importer(cfg, ff, rds).run()
+            raise AssertionError("expected FireflyError")
+        except FireflyError:
+            pass
+        ff.store_transaction = real_store
+        r = make_importer(cfg, ff, rds).run()
+        assert len(r.repaired) == 3 and _transfers(ff) == WANT_TRANSFERS, _transfers(ff)
+        assert make_importer(cfg, ff, rds).run().summary() == ""
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_balance_check():
+    """After an import each account's balance in Firefly is compared with its latest statement."""
+    from import_bankstatement import __main__ as cli
+    tmp, cfg, rds = _pair_setup()
+    try:
+        ff = FakeFF()
+        folder = tmp / "in"
+        # The card payment leaves savings on 29 Nov and reaches the card on 1 Dec, on its next
+        # statement: the card's November statement doesn't count it yet, Firefly does.
+        (folder / "sav_nov.csv").write_text(_statement("POSBTEST", "2026-11", "500.00", [
+            ("2026-11-05", "SALARY ACME PTE LTD", "1000.00", "in"),
+            ("2026-11-29", "POSB EVERYDAY CARD PAYMENT", "80.00", "out")]))
+        (folder / "card_nov.csv").write_text(_statement("CARDTEST", "2026-11", "80.00", [
+            ("2026-11-10", "GRAB RIDE", "30.00", "out"),
+            ("2026-11-30", "NTUC FAIRPRICE", "20.00", "out")], kind="card"))
+        r = make_importer(cfg, ff, rds).run()
+        assert r.balances == [] and len(r.log) == 1, (r.summary(), r.log)
+        assert "POSB Credit Card -130.00 on 2026-11-30" in r.log[0] and "POSB Savings 1,420.00 on 2026-11-29" in r.log[0]
+        (folder / "card_dec.csv").write_text(_statement("CARDTEST", "2026-12", "130.00", [
+            ("2026-12-01", "PAYMENT - THANK YOU", "80.00", "in"),
+            ("2026-12-10", "GRAB RIDE", "10.00", "out")], kind="card"))
+        r = make_importer(cfg, ff, rds).run()
+        assert r.balances == [] and "POSB Credit Card -60.00 on 2026-12-10" in r.log[0], (r.summary(), r.log)
+        assert sum(t["type"] == "transfer" for t in ff.txns) == 1
+
+        # Something added by hand in Firefly that the bank doesn't show: the next import says so.
+        ff.txns.append({"type": "withdrawal", "date": "2026-11-15", "amount": "5.00", "source_id": ff.accts["POSB Savings"],
+                        "external_id": "", "tags": [], "description": "CASH"})
+        (folder / "sav_dec.csv").write_text(_statement("POSBTEST", "2026-12", "1420.00", [
+            ("2026-12-03", "NTUC FAIRPRICE", "20.00", "out")]))
+        r = make_importer(cfg, ff, rds).run()
+        s = r.summary()
+        assert [b[:4] for b in r.balances] == [("POSB Savings", "2026-12-03", Decimal("1395.00"), Decimal("1400.00"))], r.balances
+        assert "POSB Savings is 1,395.00 in Firefly on 2026-12-03, but its latest statement ends at 1,400.00: " \
+               "5.00 apart." in s, s
+        assert make_importer(cfg, ff, rds).run().summary() == ""           # said after an import only
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            imp = make_importer(cfg, ff, rds)
+            imp.connect()
+            cli.balances(imp)
+        text = out.getvalue()
+        assert "Balance of POSB Savings: DIFFERS. Firefly has 1,395.00 on 2026-12-03, its latest statement 1,400.00" \
+            in text and "Balance of POSB Credit Card: matches its latest statement, -60.00 on 2026-12-10" in text, text
+    finally:
+        shutil.rmtree(tmp)
+
+
 if __name__ == "__main__":
     test_all()
     test_opening_balances()
     print("opening balance tests passed")
+    test_transfer_pairs()
+    test_transfer_repair()
+    test_balance_check()
+    print("transfer and balance tests passed")
     test_categories()
     print("category tests passed")
     test_container()

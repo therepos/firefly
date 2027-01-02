@@ -1,5 +1,6 @@
 """Minimal Firefly III API client (stdlib only)."""
 import json
+from decimal import Decimal
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -97,6 +98,11 @@ class Firefly:
         """Signed in the account's own terms: a credit card that is owed money goes in negative."""
         body = {"name": name, "opening_balance": str(amount), "opening_balance_date": day}
         return self._req("PUT", f"/accounts/{account_id}", body=body)
+
+    def balance_on(self, account_id, day):
+        """The account's balance at the end of `day` (YYYY-MM-DD), in its own currency."""
+        attrs = self._req("GET", f"/accounts/{account_id}", {"date": day})["data"]["attributes"]
+        return Decimal(str(attrs.get("current_balance") or "0"))
 
     def find_external_id(self, external_id):
         q = f'external_id_is:"{external_id}"'

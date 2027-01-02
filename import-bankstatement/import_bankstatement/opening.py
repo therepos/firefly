@@ -9,7 +9,7 @@ on the account:
   of the account's statements, whichever is earlier. Card statements run mid-month to mid-month and
   carry lines from the month before, so their earliest line is what counts;
 - transfers recorded from another account's statement (a card payment seen on the savings
-  statement) that none of this account's statements show, dated before its statements start, are
+  statement) that none of this account's statements show (not paired with a line on them), dated before its statements start, are
   already inside the statement's opening balance. They count again in Firefly, so their effect is
   taken off the opening balance, and the date moves before them.
 """
@@ -19,19 +19,24 @@ from decimal import Decimal
 
 from .transfers import transfer_ends
 
+INFO_VERSION = 2   # 2: transfer lines carry their external_id; closing balance and last line kept
 
-def statement_info(st, xfer):
-    """What the plan needs from one statement, small enough to keep in the state file."""
+
+def statement_info(st, xfer, ids):
+    """What the plan, the pairing repair and the balance check need from one statement, small
+    enough to keep in the state file. ids are the lines' external_ids."""
     lines = []
-    for t in st.txns:
+    for t, ext in zip(st.txns, ids):
         other = xfer.other_side(t)
         if other:
             src, dst = transfer_ends(t, other)
-            lines.append([src, dst, str(t.amount), t.date])
-    return {"account": st.account, "period": st.period or min(t.date for t in st.txns)[:7],
+            lines.append([src, dst, str(t.amount), t.date, ext])
+    return {"v": INFO_VERSION, "account": st.account, "period": st.period or min(t.date for t in st.txns)[:7],
             "kind": st.balance_kind,
             "opening": None if st.opening_balance is None else str(st.opening_balance),
-            "first": min(t.date for t in st.txns), "transfers": lines}
+            "closing": None if st.closing_balance is None else str(st.closing_balance),
+            "first": min(t.date for t in st.txns), "last": max(t.date for t in st.txns),
+            "transfers": lines}
 
 
 def _days(a, b):
@@ -51,6 +56,8 @@ def plan(infos, transfers, window):
         own = [l for i in sts for l in i["transfers"]]
 
         def shown(t):
+            if t.get("seen"):   # paired records say which statements show them
+                return acct in (t["seen"], (t.get("pair") or {}).get("seen"))
             return any(l[0] == t["from"] and l[1] == t["to"] and Decimal(l[2]) == Decimal(t["amount"])
                        and _days(l[3], t["date"]) <= window for l in own)
 

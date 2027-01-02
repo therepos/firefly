@@ -1,6 +1,7 @@
 """Command line (inside the container: `statements <command>`).
 
-  import-bankstatement check     test the Firefly token, the AI guess (if on) and Telegram, list the readers
+  import-bankstatement check     test the Firefly token, the AI guess (if on) and Telegram, list the readers,
+                                 compare each account's balance with its latest statement
   import-bankstatement dry-run   show what the next run would add; touches neither Firefly nor the state file
   import-bankstatement run       import now, print the summary (no Telegram message)
   import-bankstatement serve     the container's own loop: import every INTERVAL_MINUTES, message Telegram
@@ -52,7 +53,25 @@ def main(argv=None):
             print(json.dumps({"file": name, **split}, ensure_ascii=False))
     text = res.summary()
     print(text or "Nothing new in the statements folder.")
+    for line in res.log:
+        print(line)
     return 0
+
+
+def balances(imp):
+    """Each account's balance in Firefly against its latest statement's closing balance."""
+    from .importer import money
+    report = imp.balance_report()
+    if not report:
+        print("Balances: nothing to compare yet (checked after the next import).")
+    for name, day, have, want, kind, printed in report:
+        owed = " (owed shows as minus)" if kind == "card" else ""
+        moved = "" if want == printed else ", counting transfers the bank dates on another day"
+        if have == want:
+            print(f"Balance of {name}: matches its latest statement, {money(printed)} on {day}{owed}{moved}.")
+        else:
+            print(f"Balance of {name}: DIFFERS. Firefly has {money(have)} on {day}, its latest statement "
+                  f"{money(printed)}{owed}: {money(abs(have - want))} apart{moved}.")
 
 
 def check(cfg, env):
@@ -73,6 +92,7 @@ def check(cfg, env):
         try:
             v = imp.ff.about()["data"].get("version")
             print(f"Firefly: connected (version {v}).")
+            balances(imp)
         except Exception as e:  # noqa: BLE001
             print(f"Firefly: {e}")
     llm = ai_model(env)

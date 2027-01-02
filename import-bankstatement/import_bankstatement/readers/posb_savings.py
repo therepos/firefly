@@ -8,14 +8,16 @@ statement's own Total line is checked at the end.
 import re
 
 from . import ReaderError, Statement, Txn
-from ._common import AMT, MON, MONTHS, describe, iso, lines, money, solve_directions, year_for
+from ._common import AMT, MON, MONTHS, describe, flat, iso, lines, money, solve_directions, year_for
 
 NAME = "POSB Savings"
 ACCOUNT = "posb_savings"
 
 _TXN = re.compile(rf"^(\d{{2}}) ({MON}) (.+?) ({AMT})(?: ({AMT}))?$", re.I)
 _AS_AT = re.compile(rf"\bAs at (\d{{1,2}}) ({MON}) (\d{{4}})\b", re.I)
-_SKIP = re.compile(r"^(?:Page \d+ of \d+|DATE DETAILS OF TRANSACTIONS\b.*|Details of Your .*|PDS_\S+)$", re.I)
+_SKIP = re.compile(r"^(?:Page \d+ of \d+|DATE DETAILS OF TRANSACTIONS\b.*|PDS_\S+)$", re.I)
+# Each page's heading: "Details of Your POSB Everyday Savings Account Account No.: 000-00000-0".
+_HEAD = re.compile(r"Details of Your (.+?) Account No\.?\s*:?\s*(\d+(?:\s*-\s*\d+)*)?", re.I)
 
 _IN = re.compile(r"incoming paynow|\bfrom:|^salary|interest earned|maxed out from paylah|cash deposit", re.I)
 _OUT = re.compile(r"top-?up to paylah|\bto:|^bill payment|standing instruction|via giro|"
@@ -23,6 +25,7 @@ _OUT = re.compile(r"top-?up to paylah|\bto:|^bill payment|standing instruction|v
 
 
 def detect(path, text):
+    text = flat(text)
     return ("Details of Your POSB" in text and "WITHDRAWAL($)" in text
             and "DEPOSIT($)" in text and "BALANCE($)" in text)
 
@@ -35,9 +38,25 @@ def _hint(desc):
     return None
 
 
+def accounts(text):
+    """The account names and numbers in the page headings, compared without spacing or case.
+
+    Every page repeats the heading, padded differently by `pdftotext -layout`, so one account can
+    come out with several spellings unless they are normalised first.
+    """
+    names, numbers = set(), set()
+    for s in lines(text):
+        m = _HEAD.search(s)
+        if m:
+            names.add(m.group(1).casefold())
+            if m.group(2):
+                numbers.add(re.sub(r"\D", "", m.group(2)))
+    return names, numbers
+
+
 def parse(path, text):
-    names = set(re.findall(r"Details of Your (.+?) Account No", text))
-    if len(names) > 1:
+    names, numbers = accounts(text)
+    if len(names) > 1 or len(numbers) > 1:
         raise ReaderError("this statement covers more than one account; only POSB Savings is set up")
     year = month = None
     opening = closing = last_bal = None
@@ -80,6 +99,9 @@ def parse(path, text):
         m = re.match(rf"^Total ({AMT}) ({AMT})$", s, re.I)
         if m:
             totals = (money(m.group(1)), money(m.group(2)))
+            cur = None
+            continue
+        if _HEAD.search(s):
             cur = None
             continue
         m = _TXN.match(s)

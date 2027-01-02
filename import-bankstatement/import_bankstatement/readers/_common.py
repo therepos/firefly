@@ -23,6 +23,15 @@ def lines(text):
             yield s
 
 
+def flat(text):
+    """The whole text with each line's spacing collapsed: for searching and counting phrases.
+
+    `pdftotext -layout` pads the same words with a different number of spaces on different pages,
+    so text is never compared or searched before it is flattened.
+    """
+    return "\n".join(lines(text))
+
+
 def iso(day, mon, year):
     return f"{int(year):04d}-{MONTHS[mon.upper()]:02d}-{int(day):02d}"
 

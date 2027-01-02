@@ -75,6 +75,7 @@ docker exec firefly3-import-bankstatement import-bankstatement
 
 - **Review** - a line it cannot place is tagged `needs-review` in Firefly; everything it adds is tagged `import-bankstatement`.
 - **Refused** - a statement whose balances do not add up, or from an unknown bank, is reported and not imported.
+- **Opening balance** - each account starts at its earliest statement's balance. One you set yourself in Firefly is left alone.
 - **Telegram** - set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for a message after each import.
 - **AI guess** - off unless `AI_GUESS=on`; it sends only the line's text, amount and the category names.
 

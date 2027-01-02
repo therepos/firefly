@@ -90,6 +90,14 @@ class Firefly:
         body.update(extra or {})
         return self._req("POST", "/accounts", body=body)["data"]
 
+    def account(self, account_id):
+        return self._req("GET", f"/accounts/{account_id}")["data"]
+
+    def set_opening_balance(self, account_id, name, amount, day):
+        """Signed in the account's own terms: a credit card that is owed money goes in negative."""
+        body = {"name": name, "opening_balance": str(amount), "opening_balance_date": day}
+        return self._req("PUT", f"/accounts/{account_id}", body=body)
+
     def find_external_id(self, external_id):
         q = f'external_id_is:"{external_id}"'
         res = self._req("GET", "/search/transactions", {"query": q, "limit": 5})

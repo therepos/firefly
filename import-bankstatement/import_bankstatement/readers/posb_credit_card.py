@@ -6,7 +6,7 @@ previous balance plus the lines must equal the card's SUB-TOTAL.
 import re
 
 from . import ReaderError, Statement, Txn
-from ._common import AMT, MON, describe, iso, lines, money, year_for
+from ._common import AMT, MON, describe, flat, iso, lines, money, year_for
 
 NAME = "POSB Credit Card"
 ACCOUNT = "posb_credit_card"
@@ -22,12 +22,13 @@ _SKIP = re.compile(r"^(?:Credit Cards|Statement of Account|\d+ of \d+|PDS_\S+|NE
 
 
 def detect(path, text):
+    text = flat(text)
     return "Credit Cards" in text and f"{CARD} CARD NO" in text and "PREVIOUS BALANCE" in text
 
 
 def parse(path, text):
-    cards = {m.group(1).strip() for m in map(_SECTION.match, lines(text)) if m}
-    if cards != {CARD}:
+    cards = {m.group(1).strip().casefold() for m in map(_SECTION.match, lines(text)) if m}
+    if cards != {CARD.casefold()}:
         raise ReaderError("this statement has a card other than POSB everyday, which isn't set up")
     stmt = None
     for s in lines(text):

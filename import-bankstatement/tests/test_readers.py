@@ -34,6 +34,7 @@ EXAMPLE EMPLOYER PTE LTD
 Balance Carried Forward 3,005.00
 PDS_TEST_0001
 Page 2 of 2
+Details of Your POSB Everyday Savings Account Account No.: 000-00000-0
 DATE DETAILS OF TRANSACTIONS WITHDRAWAL($) DEPOSIT($) BALANCE($)
 Balance Brought Forward 3,005.00
 10 Jan Bill Payment 1,234.56
@@ -89,6 +90,41 @@ BALANCE C/F 1,100.05
 Total Withdrawals/Deposits 100.00 200.05
 """
 
+# What `pdftotext -layout` really printed for a made-up statement in POSB's layout: every page
+# repeats the heading, each time padded with a different number of spaces.
+POSB_PDFTOTEXT = """                                                                                         Page 1 of 3
+TEST PERSON
+1 EXAMPLE ROAD
+                                                                     As at 31 Oct 2026
+Details of Your POSB Everyday Savings Account          Account No.: 000-00000-0
+DATE            DETAILS OF TRANSACTIONS         WITHDRAWAL($)        DEPOSIT($)           BALANCE($)
+                Balance Brought Forward                                                      5,000.00
+02 Oct          Funds Transfer                          10.00                                4,990.00
+                TOP-UP TO PAYLAH! :
+05 Oct          Salary                                                  3,000.00              7,990.00
+                EXAMPLE EMPLOYER PTE LTD
+                Balance Carried Forward                                                       7,990.00
+PDS_TEST_0001
+\f                                                                                     Page 2 of 3
+Details of Your POSB Everyday Savings Account      Account No.: 000-00000-0
+DATE            DETAILS OF TRANSACTIONS          WITHDRAWAL($)         DEPOSIT($)     BALANCE($)
+                Balance Brought Forward                                                  7,990.00
+26 Oct          Standing Instruction                     200.00
+                TO : OCBC-XX
+26 Oct          Bill Payment                            1,500.00                          6,290.00
+                DBSC-0000000000001234 : I-BANK
+31 Oct          Interest Earned                                               0.10        6,290.10
+                Balance Carried Forward                                                   6,290.10
+PDS_TEST_0001
+\f                                                                                    Page 3 of 3
+Details of Your POSB Everyday Savings Account     Account No.: 000-00000-0
+DATE            DETAILS OF TRANSACTIONS         WITHDRAWAL($)         DEPOSIT($)     BALANCE($)
+                Balance Brought Forward                                                 6,290.10
+                Total                                  1,710.00          3,000.10
+                Balance Carried Forward                                                  6,290.10
+PDS_TEST_0001
+"""
+
 
 def layout(text):
     """Roughly what `pdftotext -layout` gives: indented lines, amounts in padded columns."""
@@ -129,6 +165,78 @@ def test_posb():
         assert d[0] == "Funds Transfer · TOP-UP TO PAYLAH!", d[0]
         assert "EXAMPLE EMPLOYER" in d[2] and "1234" in d[3] and "0000000000001234" not in d[3]
         assert d[6] == "Cash Deposit Machine · EXAMPLE BRANCH", d[6]
+
+
+def vary_pages(text, gaps):
+    """Each page padded differently, as `pdftotext -layout` does: the same words with more or fewer
+    spaces between them (page headings included), which must still read as one account."""
+    pages = text.split("Page ")
+    out = [pages[0]]
+    for n, page in enumerate(pages[1:]):
+        g = " " * gaps[n % len(gaps)]
+        page = page.replace("Savings Account Account No.: 000-00000-0",
+                            f"Savings{g}Account{g}Account No.:{g}000-00000-0")
+        page = page.replace("POSB Everyday", f"POSB{g}Everyday").replace("WITHDRAWAL($) DEPOSIT($)",
+                                                                           f"WITHDRAWAL($){g}DEPOSIT($)")
+        out.append(f"{' ' * gaps[n % len(gaps)]}Page " + page)
+    return "".join(out)
+
+
+def test_posb_pages_padded_differently():
+    for text in (vary_pages(POSB, [1, 7]), vary_pages(POSB, [9, 2]), layout(vary_pages(POSB, [3, 14]))):
+        st = read(text, "POSB Savings")
+        assert len(st.txns) == 9 and st.closing_balance == Decimal("1470.49"), rows(st)
+    # the account number spaced differently on one page is still the same account
+    text = POSB.replace("Account No.: 000-00000-0\nDATE", "Account No.: 000 - 00000 - 0\nDATE", 1)
+    assert text != POSB
+    for t in (text, layout(text)):
+        read(t, "POSB Savings")
+
+
+def test_posb_pdftotext_layout():
+    gaps = {len(l.split("Account No.")[0]) for l in POSB_PDFTOTEXT.splitlines() if l.startswith("Details of")}
+    assert len(gaps) == 3, gaps                       # the same heading, padded three ways
+    st = read(POSB_PDFTOTEXT, "POSB Savings")
+    assert (st.opening_balance, st.closing_balance) == (Decimal("5000.00"), Decimal("6290.10"))
+    assert rows(st) == [("2026-10-02", "out", "10.00"), ("2026-10-05", "in", "3000.00"),
+                        ("2026-10-26", "out", "200.00"), ("2026-10-26", "out", "1500.00"),
+                        ("2026-10-31", "in", "0.10")], rows(st)
+    assert st.txns[2].description == "Standing Instruction · TO : OCBC-XX", st.txns[2].description
+
+
+def test_posb_two_accounts_refused():
+    two_names = POSB.replace("Page 2 of 2\nDetails of Your POSB Everyday Savings Account",
+                             "Page 2 of 2\nDetails of Your POSB Other Savings Account")
+    two_numbers = POSB.replace("Page 2 of 2\nDetails of Your POSB Everyday Savings Account Account No.: 000-00000-0",
+                               "Page 2 of 2\nDetails of Your POSB Everyday Savings Account Account No.: 000-00000-1")
+    for text in (two_names, two_numbers):
+        assert text != POSB
+        for t in (text, layout(text)):
+            try:
+                read(t, "POSB Savings")
+            except ReaderError as e:
+                assert "more than one account" in str(e), e
+                continue
+            raise AssertionError("two accounts in one file should be refused")
+
+
+def test_headings_padded():
+    """Card and OCBC statements with their key headings padded by the layout still read."""
+    card = CARD.replace("POSB everyday CARD NO.:", "POSB   everyday      CARD NO.:").replace(
+        "PREVIOUS BALANCE", "PREVIOUS     BALANCE").replace("Credit Cards", "Credit    Cards")
+    for text in (card, layout(card)):
+        assert len(read(text, "POSB Credit Card").txns) == 5
+    ocbc = OCBC.replace("STATEMENT SAVINGS", "STATEMENT       SAVINGS").replace(
+        "BALANCE B/F", "BALANCE    B/F").replace("Total Withdrawals/Deposits", "Total   Withdrawals/Deposits")
+    for text in (ocbc, layout(ocbc)):
+        assert len(read(text, "OCBC Savings").txns) == 3
+    two = ocbc + ocbc.replace("Total   Withdrawals/Deposits", "Total      Withdrawals/Deposits")
+    try:
+        read(two, "OCBC Savings")
+    except ReaderError as e:
+        assert "more than one deposit account" in str(e), e
+    else:
+        raise AssertionError("two OCBC deposit accounts should be refused")
 
 
 def test_posb_bad_total():

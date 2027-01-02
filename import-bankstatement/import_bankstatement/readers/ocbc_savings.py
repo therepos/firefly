@@ -9,7 +9,7 @@ against the Total Withdrawals/Deposits line.
 import re
 
 from . import ReaderError, Statement, Txn
-from ._common import AMT, MON, describe, iso, lines, money, solve_directions, year_for
+from ._common import AMT, MON, describe, flat, iso, lines, money, solve_directions, year_for
 
 NAME = "OCBC Savings"
 ACCOUNT = "ocbc_savings"
@@ -25,6 +25,7 @@ _OUT = re.compile(r"loan payment|withdrawal|\batm\b|bill payment|\bnets\b|debit 
 
 
 def detect(path, text):
+    text = flat(text)
     return "OCBC" in text and "STATEMENT SAVINGS" in text and "BALANCE B/F" in text
 
 
@@ -37,7 +38,7 @@ def _hint(desc):
 
 
 def parse(path, text):
-    if text.count("Total Withdrawals/Deposits") > 1:
+    if flat(text).count("Total Withdrawals/Deposits") > 1:
         raise ReaderError("this statement has more than one deposit account; only OCBC Savings is set up")
     year = smonth = None
     opening = closing = last_bal = None

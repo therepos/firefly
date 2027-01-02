@@ -116,6 +116,12 @@ and `pdftotext -layout` spacing (see `tests/test_readers.py`).
 
 - Tests and fixtures use made-up data only. Never commit a real statement, an extract of one, or a
   real name, account number or transaction from one.
+- `pdftotext -layout` pads the same words with a different number of spaces on each page. Read lines
+  with `_common.lines` and search or count phrases in `_common.flat(text)`, never in the raw text, and
+  compare names and account numbers only after normalising them.
+- A file a reader refused is tried again when the code in `readers/` or `extract.py` changes (the
+  readers signature hashes it), so an update with a fixed reader picks it up. Imported files are never
+  read again.
 - Plain PDF text loses which column an amount was in. Where the statement prints running balances,
   solve the directions against them (`_common.solve_directions`) and check the statement's own totals.
 - Card and savings statements carry lines from the month before (and interest posted on the 1st of the

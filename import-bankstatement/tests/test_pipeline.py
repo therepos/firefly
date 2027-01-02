@@ -500,6 +500,77 @@ def test_currency():
     print("currency tests passed")
 
 
+def test_reader_update_retries_refused():
+    """An update that changes a reader's code retries the files it refused, and only those."""
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        cfg = setup(tmp)
+        code = tmp / "fixed_reader.py"
+        code.write_text("# version 1: refuses the file\n")
+        base = fake_reader("POSB Savings (test)", "posb_savings", "POSBTEST")
+        fixed = fake_reader("Fixable (test)", "ocbc_savings", "FIXTEST")
+        fixed.__file__ = str(code)
+        real_parse = fixed.parse
+
+        def parse(path, text):
+            if "version 1" in code.read_text():
+                raise imp_mod.ReaderError("this statement covers more than one account")
+            return real_parse(path, text)
+        fixed.parse = parse
+        rds = [base, fixed]
+        (tmp / "in" / "good.csv").write_text("POSBTEST\nOPEN,100.00\n2026-11-02,NTUC FAIRPRICE,10.00,out\nCLOSE,90.00\n")
+        (tmp / "in" / "refused.csv").write_text("FIXTEST\nOPEN,50.00\n2026-11-03,SALARY ACME,20.00,in\nCLOSE,70.00\n")
+        ff = FakeFF()
+        read = []
+        real_read = imp_mod.extract.read_text
+        imp_mod.extract.read_text = lambda p: (read.append(p.name), real_read(p))[1]
+        try:
+            r = make_importer(cfg, ff, rds).run()
+            assert "more than one account" in r.summary() and len(ff.txns) == 1, r.summary()
+            sig = make_importer(cfg, ff, rds).readers_signature()
+            assert sig == make_importer(cfg, ff, rds).readers_signature()      # stable between runs
+            read.clear()
+            assert make_importer(cfg, ff, rds).run().summary() == "" and read == []   # unchanged: not retried
+
+            code.write_text("# version 2: fixed\n")                           # an update changes the reader
+            assert make_importer(cfg, ff, rds).readers_signature() != sig
+            r = make_importer(cfg, ff, rds).run()
+            assert read == ["refused.csv"], read                                # the imported file isn't read again
+            assert "1 added" in r.summary() and len(ff.txns) == 2, r.summary()
+            assert [t["description"] for t in ff.txns].count("NTUC FAIRPRICE") == 1
+            read.clear()
+            code.write_text("# version 3\n")                                   # a later update: nothing retried
+            assert make_importer(cfg, ff, rds).run().summary() == "" and read == [] and len(ff.txns) == 2
+        finally:
+            imp_mod.extract.read_text = real_read
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_signature_follows_reader_code():
+    """The real readers: the signature covers every module in readers/ (helpers too) and extraction."""
+    from import_bankstatement import readers as pkg
+    from import_bankstatement.importer import readers_signature
+    real = pkg.load_readers()
+    sig = readers_signature(real)
+    assert all(r.__name__ in sig for r in real), sig
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        copy = tmp / "readers"
+        shutil.copytree(Path(pkg.__file__).parent, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        real_file = pkg.__file__
+        pkg.__file__ = str(copy / "__init__.py")
+        try:
+            assert readers_signature(real) == sig
+            with (copy / "_common.py").open("a") as f:
+                f.write("\n# a helper changed\n")
+            assert readers_signature(real) != sig
+        finally:
+            pkg.__file__ = real_file
+    finally:
+        shutil.rmtree(tmp)
+
+
 if __name__ == "__main__":
     test_all()
     test_opening_balances()
@@ -509,3 +580,6 @@ if __name__ == "__main__":
     test_container()
     test_currency()
     print("container tests passed")
+    test_reader_update_retries_refused()
+    test_signature_follows_reader_code()
+    print("reader update tests passed")

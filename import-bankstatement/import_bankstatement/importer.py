@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from . import extract
+from . import readers as readers_pkg
 from .extract import PDF_TYPES, SHEET_TYPES, TEXT_TYPES
 from .classify import ChatModel, Classifier, learn_from_firefly
 from .firefly import Firefly, FireflyError
@@ -117,6 +118,25 @@ def external_ids(txns):
     return ids
 
 
+def readers_signature(readers):
+    """Reader names plus a hash of the code that reads a statement: every module in readers/
+    (helpers such as _common.py included), each reader's own file, and the text extraction."""
+    files = {f.name: f for f in Path(readers_pkg.__file__).parent.glob("*.py")}
+    files.setdefault(Path(extract.__file__).name, Path(extract.__file__))
+    for r in readers:
+        if getattr(r, "__file__", None):
+            files.setdefault(Path(r.__file__).name, Path(r.__file__))
+    h = hashlib.sha256()
+    for name, f in sorted(files.items()):
+        h.update(name.encode() + b"\0")
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+    names = ",".join(sorted(r.__name__ for r in readers))
+    return f"{names}@{h.hexdigest()[:16]}"
+
+
 TOKEN_FILE = "firefly-token"        # written by the stack's token helper
 REJECTED_FILE = "firefly-token.rejected"
 NO_TOKEN = ("Firefly isn't connected yet. Open Firefly and create your account; the import connects "
@@ -167,7 +187,10 @@ class Importer:
 
     # ---------------------------------------------------------------- setup --
     def readers_signature(self):
-        return ",".join(sorted(f"{r.__name__}" for r in self.readers))
+        """Which readers there are and what their code is, so an update that changes a reader, a
+        helper or the text extraction tries refused files again. Imported files are never retried.
+        """
+        return readers_signature(self.readers)
 
     def connect(self):
         token = firefly_token(self.env)

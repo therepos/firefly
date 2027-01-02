@@ -102,6 +102,7 @@ prefix (`FIREFLY_DATA`, `FIREFLY_PORT`), and the token file keeps its name `fire
 | `import-bankstatement/import_bankstatement/readers/` | One module per bank statement format |
 | `import-bankstatement/import_bankstatement/classify.py` | Learned from Firefly → merchant list → keywords → AI |
 | `import-bankstatement/import_bankstatement/transfers.py` | Card payments and wallet top-ups as transfers |
+| `import-bankstatement/import_bankstatement/opening.py` | Each account's opening balance from its earliest statement |
 | `import-bankstatement/import_bankstatement/service.py` | The container loop and Telegram messages |
 | `import-bankstatement/tests/` | Tests, run in the image build and in CI |
 | `.github/workflows/ci-build.yml` | Checks the compose file, builds, tests; publishes on `main` |
@@ -120,6 +121,22 @@ and `pdftotext -layout` spacing (see `tests/test_readers.py`).
 - Card and savings statements carry lines from the month before (and interest posted on the 1st of the
   next month): date them with `_common.year_for`, never the statement's year alone.
 - Modules whose name starts with `_` are helpers, not readers.
+
+## Opening balances
+
+`opening.py` sets each statement account's opening balance in Firefly on every run, so installs that
+imported before it are corrected without reinstalling or re-adding lines. Each imported file's opening
+balance, period, earliest line and transfer lines are kept in `state.json` (`files.<sha>.statement`;
+older files are read once more to fill it in).
+
+- The earliest statement by period wins, whatever the file names; an older one added later moves it back.
+- The date is the day before the earliest statement's month, or before the earliest line on any of the
+  account's statements, whichever is earlier: lines dated before the period must fall after it.
+- A card's printed balance is owed, so it goes in negative: the card is an asset account with role `ccAsset`.
+- Transfers recorded from another account's statement, dated before this account's statements start and
+  on none of them, are already in its opening balance: their effect is taken off and the date moves before them.
+- Only an opening balance that is missing, or the one the import set itself (`state.json` `opening`), is
+  changed. Wallets have no statements and are left alone.
 
 ## Develop
 

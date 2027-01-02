@@ -43,6 +43,8 @@ def fake_reader(name, account, marker, kind="asset"):
                 st.opening_balance = Decimal(row[1]); continue
             if row[0] == "CLOSE":
                 st.closing_balance = Decimal(row[1]); continue
+            if row[0] == "PERIOD":
+                st.period = row[1]; continue
             d, desc, amt, direction = row
             st.txns.append(Txn(d, amt, direction, desc, account))
         return st
@@ -62,6 +64,31 @@ class FakeFF:
     def create_account(self, name, role, currency="SGD", extra=None):
         self.accts[name] = str(len(self.accts) + 1)
         return {"id": self.accts[name]}
+
+    def account(self, aid):
+        name = {i: n for n, i in self.accts.items()}[aid]
+        amount, day = getattr(self, "openings", {}).get(aid, (None, None))
+        return {"id": aid, "attributes": {"name": name, "opening_balance": amount,
+                                          "opening_balance_date": day and day + "T00:00:00+08:00"}}
+
+    def set_opening_balance(self, aid, name, amount, day):
+        assert self.accts[name] == aid
+        self.openings = getattr(self, "openings", {})
+        self.openings[aid] = (amount, day)
+
+    def balance(self, name, on=None):
+        """Like Firefly: the opening balance plus every transaction up to `on` (all when None)."""
+        aid = self.accts[name]
+        amount, day = getattr(self, "openings", {}).get(aid, (None, None))
+        total = Decimal(amount) if amount and (on is None or day <= on) else Decimal(0)
+        for t in self.txns:
+            if on is not None and t["date"] > on:
+                continue
+            if t.get("source_id") == aid:
+                total -= Decimal(t["amount"])
+            if t.get("destination_id") == aid:
+                total += Decimal(t["amount"])
+        return total
 
     def find_external_id(self, ext):
         return [t for t in self.txns if t["external_id"] == ext]
@@ -187,6 +214,122 @@ def test_all():
         r = make_importer(cfg, ff, rds + [other]).run()
         assert "no transactions" in r.summary(), r.summary()
         print("all tests passed")
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_opening_balances():
+    """Each account starts at its earliest statement's opening balance, so Firefly's balance is the bank's."""
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        cfg = setup(tmp)
+        rds = [fake_reader("POSB Savings (test)", "posb_savings", "POSBTEST"),
+               fake_reader("POSB Card (test)", "posb_credit_card", "CARDTEST", kind="card")]
+        ff = FakeFF()
+        folder = tmp / "in"
+        sav, card = "POSB Savings", "POSB Credit Card"
+        # Made-up statements. Savings run by calendar month; interest for October is posted on 1 Nov.
+        # The card's statements run mid-month to mid-month. Card payments leave savings a day or two
+        # before they reach the card. The savings October card payment (21 Oct) shows on the card's
+        # November statement only, which arrives last.
+        sav_oct = ("POSBTEST\nPERIOD,2026-10\nOPEN,1000.00\n"
+                   "2026-10-05,SALARY ACME PTE LTD,3000.00,in\n"
+                   "2026-10-21,POSB EVERYDAY CARD PAYMENT,200.00,out\n"
+                   "2026-11-01,INTEREST CREDIT,1.00,in\n"
+                   "CLOSE,3801.00\n")
+        sav_nov = ("POSBTEST\nPERIOD,2026-11\nOPEN,3801.00\n"
+                   "2026-11-21,POSB EVERYDAY CARD PAYMENT,150.00,out\n"
+                   "2026-11-25,NTUC FAIRPRICE,50.00,out\n"
+                   "CLOSE,3601.00\n")
+        sav_dec = ("POSBTEST\nPERIOD,2026-12\nOPEN,3601.00\n"
+                   "2026-12-03,SALARY ACME PTE LTD,3000.00,in\n"
+                   "2026-12-04,PAYLAH TOP-UP,10.00,out\n"
+                   "CLOSE,6591.00\n")
+        card_nov = ("CARDTEST\nPERIOD,2026-11\nOPEN,580.00\n"
+                    "2026-10-20,GRAB RIDE,20.00,out\n"
+                    "2026-10-23,PAYMENT - THANK YOU,200.00,in\n"
+                    "CLOSE,400.00\n")
+        card_dec = ("CARDTEST\nPERIOD,2026-12\nOPEN,400.00\n"
+                    "2026-11-18,GRAB RIDE,20.00,out\n"
+                    "2026-11-22,PAYMENT - THANK YOU,150.00,in\n"
+                    "2026-12-05,NTUC FAIRPRICE,30.00,out\n"
+                    "CLOSE,300.00\n")
+
+        def run():
+            return make_importer(cfg, ff, rds).run()
+
+        def opening(name):
+            return getattr(ff, "openings", {}).get(ff.accts[name])
+
+        # 1. Savings November and December, card December. File names don't sort by date.
+        (folder / "z_savings_nov.csv").write_text(sav_nov)
+        (folder / "a_savings_dec.csv").write_text(sav_dec)
+        (folder / "card_dec.csv").write_text(card_dec)
+        r = run()
+        assert opening(sav) == ("3801.00", "2026-10-31"), opening(sav)      # the day before 1 Nov
+        assert opening(card) == ("-400.00", "2026-11-17"), opening(card)    # owed: negative, before 18 Nov
+        assert ff.balance(sav) == Decimal("6591.00") and ff.balance(card) == Decimal("-300.00")
+        assert ff.balance(sav, "2026-11-30") == Decimal("3601.00")           # November's closing balance
+        assert ff.balance(card, "2026-11-17") == Decimal("-400.00")
+        assert "PayLah Wallet" in ff.accts and opening("PayLah Wallet") is None   # wallets: left alone
+        assert "Opening balance of POSB Savings set to 3801.00 on 2026-10-31" in r.summary(), r.summary()
+        assert run().summary() == ""                                           # nothing changed: quiet
+        n = len(ff.txns)
+
+        # 2. An older savings statement arrives later. Its card payment (21 Oct) is on no card statement
+        # yet, and the card's December opening balance already counts it: it must not be counted twice.
+        (folder / "savings_oct.csv").write_text(sav_oct)
+        r = run()
+        assert len(ff.txns) == n + 3
+        assert opening(sav) == ("1000.00", "2026-09-30"), opening(sav)      # moved back with it
+        assert ff.balance(sav) == Decimal("6591.00") and ff.balance(sav, "2026-10-31") == Decimal("3800.00")
+        assert ff.balance(sav, "2026-11-01") == Decimal("3801.00")           # interest dated after the month
+        assert opening(card) == ("-600.00", "2026-10-20"), opening(card)
+        assert ff.balance(card) == Decimal("-300.00") and ff.balance(card, "2026-11-17") == Decimal("-400.00")
+        assert "moved to 1000.00" in r.summary(), r.summary()
+
+        # 3. The card's November statement: its payment on 23 Oct is the same transfer, recorded once.
+        (folder / "card_nov.csv").write_text(card_nov)
+        run()
+        assert sum(t["type"] == "transfer" and t["amount"] == "200.00" for t in ff.txns) == 1
+        assert opening(card) == ("-580.00", "2026-10-19"), opening(card)
+        assert ff.balance(card) == Decimal("-300.00") and ff.balance(card, "2026-11-17") == Decimal("-400.00")
+        # Each statement's closing balance, on the last day it covers (and today for the latest).
+        for text, name, on in ((sav_oct, sav, "2026-11-01"), (sav_nov, sav, "2026-11-30"), (sav_dec, sav, None),
+                               (card_nov, card, "2026-11-15"), (card_dec, card, None)):
+            close = Decimal(text.split("CLOSE,")[1].split()[0])
+            assert ff.balance(name, on) == close * (-1 if name == card else 1), (name, on)
+
+        # 4. An install that imported before this existed: files done, no opening balances, no
+        # statements kept in the state file. The next run sets them and adds no transaction.
+        state = json.loads((tmp / "state.json").read_text())
+        for rec in state["files"].values():
+            rec.pop("statement")
+        state.pop("opening")
+        (tmp / "state.json").write_text(json.dumps(state))
+        ff.openings = {}
+        n = len(ff.txns)
+        r = run()
+        assert len(ff.txns) == n and opening(sav) == ("1000.00", "2026-09-30") \
+            and opening(card) == ("-580.00", "2026-10-19"), (len(ff.txns), ff.openings)
+        assert ff.balance(sav) == Decimal("6591.00") and ff.balance(card) == Decimal("-300.00")
+
+        # 5. An opening balance you set yourself is never changed, even when an older statement arrives.
+        ff.openings[ff.accts[sav]] = ("123.45", "2026-01-01")
+        (folder / "savings_sep.csv").write_text("POSBTEST\nPERIOD,2026-09\nOPEN,900.00\n"
+                                                "2026-09-10,SALARY ACME PTE LTD,100.00,in\nCLOSE,1000.00\n")
+        r = run()
+        assert opening(sav) == ("123.45", "2026-01-01"), opening(sav)
+        assert "already has an opening balance you set" in r.summary(), r.summary()
+        assert run().summary() == ""                                           # said once
+
+        # 6. dry run: says what it would set and sets nothing
+        state = json.loads((tmp / "state.json").read_text())
+        state.pop("opening")
+        (tmp / "state.json").write_text(json.dumps(state))
+        ff.openings = {}
+        r = make_importer(cfg, ff, rds, dry=True).run()
+        assert ff.openings == {} and "would be set" in r.summary(), r.summary()
     finally:
         shutil.rmtree(tmp)
 
@@ -359,6 +502,8 @@ def test_currency():
 
 if __name__ == "__main__":
     test_all()
+    test_opening_balances()
+    print("opening balance tests passed")
     test_categories()
     print("category tests passed")
     test_container()

@@ -10,6 +10,7 @@ from . import extract
 from .extract import PDF_TYPES, SHEET_TYPES, TEXT_TYPES
 from .classify import ChatModel, Classifier, learn_from_firefly
 from .firefly import Firefly, FireflyError
+from . import opening
 from .readers import ReaderError, load_readers, pick_reader
 from .state import State
 from .transfers import TransferRules, transfer_ends
@@ -28,10 +29,11 @@ class Result:
         self.unknown = []      # (name, reason)
         self.problems = []     # (name, reason)
         self.dry = []          # (file, split) when dry-run
+        self.openings = []     # (account name, amount, date, period, what) what: set, moved, left, would, refused <status>
         self.dry_run = False
 
     def summary(self):
-        if not (self.files or self.unknown or self.problems):
+        if not (self.files or self.unknown or self.problems or self.openings):
             return ""
         out = ["(Dry run: nothing was sent to Firefly.)"] if self.dry_run else []
         added = sum(f[3] for f in self.files)
@@ -44,6 +46,17 @@ class Result:
                 out.append(f"- {reader}{' ' + period if period else ''}: {a} added{extra} ({name})")
             if review:
                 out.append(f"{review} need a category from you: in Firefly, open the tag '{REVIEW_TAG}'.")
+        for name, amount, day, period, what in self.openings:
+            if what.startswith("refused"):
+                out.append(f"Couldn't set the opening balance of {name} to {amount} on {day}: Firefly "
+                           f"said {what.split()[1]}. I'll try again when a statement changes it.")
+            elif what == "left":
+                out.append(f"{name} already has an opening balance you set in Firefly, so I left it. "
+                           f"Its earliest statement ({period}) gives {amount} on {day}.")
+            else:
+                verb = {"set": "set", "moved": "moved", "would": "would be set"}[what]
+                out.append(f"Opening balance of {name} {verb} to {amount} on {day}, from its earliest "
+                           f"statement ({period}), so Firefly's balance matches the bank's.")
         for name, reason in self.problems:
             out.append(f"Couldn't import {name}: {reason}. I left the file where it is.")
         for name, reason in self.unknown:
@@ -206,9 +219,10 @@ class Importer:
             return res
         files = [p for p in candidate_files(self.folder)]
         sig = self.readers_signature()
-        new = []
+        new, found = [], {}
         for p in files:
             h = sha256(p)
+            found[h] = p
             if h in self.state.data["files"]:
                 continue
             unk = self.state.data["unknown"].get(h)
@@ -216,6 +230,7 @@ class Importer:
                 continue
             new.append((p, h))
         if not new:
+            self.openings(res, found)
             return res
         if not self.dry and not self.connect():
             # Inactive until the Firefly token is added: remind at most once a day.
@@ -260,12 +275,79 @@ class Importer:
                 self._problem(res, p, h, f"Firefly refused a line ({e.status}): {(e.body or '')[:160]}", sig)
                 continue
             self.state.data["files"][h] = {"name": p.name, "reader": reader.NAME, "added": added,
-                                           "skipped": skipped, "at": datetime.now().isoformat(timespec="seconds")}
+                                           "skipped": skipped, "at": datetime.now().isoformat(timespec="seconds"),
+                                           "statement": opening.statement_info(st, self.xfer)}
             self.state.data["unknown"].pop(h, None)
             res.files.append((p.name, reader.NAME, st.period, added, skipped, review))
+        self.openings(res, found)
         if not self.dry:
             self.state.save()
         return res
+
+    # ------------------------------------------------------ opening balances --
+    def _statement_info(self, path):
+        """Read a file that was imported before statements were kept in the state file."""
+        try:
+            text = extract.read_text(path)
+            reader, _ = pick_reader(self.readers, path, text)
+            if not reader:
+                return None
+            st = reader.parse(path, text)
+            return opening.statement_info(st, self.xfer) if st.txns else None
+        except Exception:  # noqa: BLE001  an unreadable old file just doesn't count
+            return None
+
+    def openings(self, res, found):
+        """Set each statement account's opening balance from its earliest statement.
+
+        Runs every time, so an install that imported before this existed is corrected on its next run,
+        and an older statement added later moves the opening balance back. Firefly is only asked when the
+        answer changed. An opening balance you set yourself in Firefly is never changed: only one that
+        is missing, or that this import set itself (kept in the state file), is.
+        """
+        done = self.state.data["files"]
+        for h, rec in done.items():
+            if "statement" not in rec and h in found:
+                rec["statement"] = self._statement_info(found[h])
+        want = opening.plan([r.get("statement") for r in done.values()], self.state.data["transfers"],
+                            self.xfer.window)
+        kept = self.state.data.setdefault("opening", {})
+        todo = {a: w for a, w in want.items()
+                if a in self.cfg["accounts"] and kept.get(a, {}).get("want") != [w["amount"], w["date"]]}
+        if not todo:
+            return
+        if self.dry:
+            for a, w in sorted(todo.items()):
+                res.openings.append((self.cfg["accounts"][a]["name"], w["amount"], w["date"], w["period"], "would"))
+            return
+        if self.ff is None and not self.connect():
+            self.state.save()
+            return
+        for a, w in sorted(todo.items()):
+            name = self.cfg["accounts"][a]["name"]
+            mine = kept.get(a, {}).get("set")
+            try:
+                attrs = self.ff.account(self.account_id(a))["attributes"]
+                if opening.same(attrs, w["amount"], w["date"]):
+                    what = None
+                elif opening.is_unset(attrs) or (mine and opening.same(attrs, *mine)):
+                    self.ff.set_opening_balance(self.account_id(a), attrs["name"], w["amount"], w["date"])
+                    what = "moved" if mine else "set"
+                else:
+                    kept[a] = {"want": [w["amount"], w["date"]], "set": mine}
+                    res.openings.append((name, w["amount"], w["date"], w["period"], "left"))
+                    continue
+            except FireflyError as e:
+                if e.status is None or e.status in (401, 403) or e.status >= 500:
+                    self.state.save()
+                    raise
+                kept[a] = {"want": [w["amount"], w["date"]], "set": mine}
+                res.openings.append((name, w["amount"], w["date"], w["period"], f"refused {e.status}"))
+                continue
+            kept[a] = {"want": [w["amount"], w["date"]], "set": [w["amount"], w["date"]]}
+            if what:
+                res.openings.append((name, w["amount"], w["date"], w["period"], what))
+        self.state.save()
 
     def _problem(self, res, p, h, reason, sig):
         prev = self.state.data["unknown"].get(h)

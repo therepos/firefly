@@ -104,7 +104,7 @@ def external_ids(txns):
     return ids
 
 
-TOKEN_FILE = "firefly-token"        # written by the stack's firefly-token helper
+TOKEN_FILE = "firefly-token"        # written by the stack's token helper
 REJECTED_FILE = "firefly-token.rejected"
 NO_TOKEN = ("Firefly isn't connected yet. Open Firefly and create your account; the import connects "
             "by itself a few minutes later")
@@ -113,7 +113,7 @@ NO_TOKEN = ("Firefly isn't connected yet. Open Firefly and create your account; 
 def firefly_token(env):
     """The Firefly access token: FIREFLY_TOKEN if set, else the one the stack's helper made.
 
-    The helper (service firefly-token in docker-compose.yml) makes a personal access token for the
+    The helper (service token, container firefly3-token, in docker-compose.yml) makes a personal access token for the
     first Firefly user once that user exists, and writes it to the data folder.
     """
     token = env.get("FIREFLY_TOKEN", "").strip()

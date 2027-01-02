@@ -52,7 +52,7 @@ class Service:
         except FireflyError as e:
             if e.status in (401, 403):
                 if token_rejected(self.env):
-                    log("Firefly refused the access token; asked the firefly-token helper for a new one.")
+                    log("Firefly refused the access token; asked the token helper for a new one.")
                     return None
                 return self.tell(f"{PREFIX}Firefly refused the access token. Make a new one in Firefly "
                                  "(Options > Profile > OAuth > Personal Access Tokens) and put it in "

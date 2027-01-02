@@ -1,6 +1,6 @@
 name: Build and publish the import-bankstatement image
 
-# Pull requests only build and test. A push to main publishes ghcr.io/therepos/firefly-import-bankstatement.
+# Pull requests only build and test. A push to main publishes ghcr.io/therepos/firefly3-import-bankstatement.
 
 on:
   push:
@@ -43,7 +43,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/firefly-import-bankstatement
+          images: ghcr.io/${{ github.repository_owner }}/firefly3-import-bankstatement
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
